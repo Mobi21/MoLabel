@@ -1,0 +1,21 @@
+{
+  "about": "Answers to every line molabel init marks in a copy of fixtures/toy-agent, used by scripts/init-test.mjs. Keys are table.key; a table renamed here is looked up by its old name.",
+  "tables": {
+    "variants.baseline": "variants.sloppy",
+    "variants.candidate": "variants.careful",
+    "claims.candidate-helps": "claims.carry-matters"
+  },
+  "lines": {
+    "run": "run = [\"node\", \"{project}/agent.mjs\"]",
+    "cases": "cases = \"cases.jsonl\"",
+    "stages": "stages = [\"answer\", \"usage\"]",
+    "variants.baseline.setting": "carry = false",
+    "variants.candidate.setting": "carry = true",
+    "checks.correct.type": "type = \"equals\"",
+    "claims.candidate-helps.text": "text = \"Carrying digits makes the agent add correctly more often\""
+  },
+  "replace": {
+    "left = \"candidate\"": "left = \"careful\"",
+    "right = \"baseline\"": "right = \"sloppy\""
+  }
+}

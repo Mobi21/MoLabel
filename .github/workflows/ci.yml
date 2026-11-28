@@ -33,3 +33,4 @@ jobs:
       - run: npm run check:doctor
       - run: npm run check:judge
       - run: npm run check:status
+      - run: npm run check:init

@@ -11,6 +11,7 @@ import {
 } from "./config.ts";
 import { cachedDoctor, doctor, doctorText, routesToCheck } from "./doctor.ts";
 import { type GradeSummary, grade, usageTotals } from "./grade.ts";
+import { InitRefused, init, initText } from "./init.ts";
 import {
   type CalibrateResult,
   calibrate,
@@ -89,6 +90,12 @@ export const EXIT_BLOCKED = 5;
 /** `gate --strict` found a claim whose evaluation did not complete. */
 export const EXIT_GATE_INCOMPLETE = 6;
 
+/** Flags that take a value, by command. */
+export const VALUE_FLAGS: Record<string, readonly string[]> = {
+  compare: ["--variant"],
+  export: ["--out"],
+};
+
 /** Where `grade` notes the usage limit it stopped at, until a grade ends without one. */
 const LIMIT_FILE = "grade-limit.json";
 
@@ -127,6 +134,7 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel clean
        molabel doctor [--fresh] [--json]
        molabel calibrate [--json]
+       molabel init [--json]
        molabel status [--json]
        molabel gate [--strict] [--json]
        molabel export [--markdown] [--out <file>]
@@ -140,6 +148,8 @@ const USAGE = `Usage: molabel [--version] [--help]
                   decide each check; exits 3 when the working tree is worse
   --variant       run both sides of compare with that variant's settings
   clean           remove the git worktrees compare made for this project
+  init            write a starter molabel.toml from what this folder holds, and a cases
+                  file if none is found; never overwrites; asks nothing
   status          what blocks a final decision, each with the command to run next;
                   exits 5 while something blocks
   gate            exit 3 when a claim's final result is worse; --strict also exits 6
@@ -154,7 +164,8 @@ const USAGE = `Usage: molabel [--version] [--help]
   --json          print the same facts as JSON
 `;
 
-const FLAGS: Record<string, ReadonlySet<string>> = {
+/** Each command and the flags it takes. The docs test checks README and the skill against it. */
+export const FLAGS: Record<string, ReadonlySet<string>> = {
   run: new Set(["--go", "--held-out", "--json"]),
   grade: new Set(["--json"]),
   report: new Set(["--held-out", "--json"]),
@@ -162,6 +173,7 @@ const FLAGS: Record<string, ReadonlySet<string>> = {
   clean: new Set(),
   doctor: new Set(["--fresh", "--json"]),
   calibrate: new Set(["--json"]),
+  init: new Set(["--json"]),
   status: new Set(["--json"]),
   gate: new Set(["--strict", "--json"]),
   export: new Set(["--markdown"]),
@@ -568,6 +580,28 @@ function readLimit(project: string): LimitMark | null {
     return JSON.parse(readFileSync(join(project, STORE_DIR, LIMIT_FILE), "utf8")) as LimitMark;
   } catch {
     return null;
+  }
+}
+
+/** Writes the starter config. Refuses, writing nothing, when one is there already. */
+function initCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
+  try {
+    const result = init(options.cwd);
+    const stdout = flags.has("--json")
+      ? `${JSON.stringify(result, null, 2)}
+`
+      : initText(result);
+    return { exitCode: EXIT_OK, stdout, stderr: "" };
+  } catch (error) {
+    if (error instanceof InitRefused) {
+      return {
+        exitCode: EXIT_USAGE,
+        stdout: "",
+        stderr: `molabel: ${error.message}
+`,
+      };
+    }
+    throw error;
   }
 }
 
@@ -1121,6 +1155,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   try {
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "init") {
+      return initCommand(flags, options);
     }
     if (first === "status") {
       return statusCommand(flags, options);

@@ -34,7 +34,9 @@
     "check:judge": "node scripts/judge-test.mjs",
     "perf:grade": "node scripts/perf-grade.mjs",
     "check:status": "node scripts/status-test.mjs",
-    "perf:status": "node scripts/perf-status.mjs"
+    "perf:status": "node scripts/perf-status.mjs",
+    "check:init": "node scripts/init-test.mjs",
+    "perf:init": "node scripts/perf-init.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

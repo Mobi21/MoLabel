@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** Runs `use` in a fresh folder holding `files`, then removes the folder. */
 export async function withProject<T>(
@@ -10,6 +10,7 @@ export async function withProject<T>(
   const directory = mkdtempSync(join(tmpdir(), "molabel-project-"));
   try {
     for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(directory, name)), { recursive: true });
       writeFileSync(join(directory, name), text);
     }
     return await use(directory);
