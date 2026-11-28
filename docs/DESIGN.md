@@ -175,13 +175,13 @@ The shared near-binary rows are high because many runs draw 0 in every group, wh
 
 A route is one way to ask a model a question. Every route has three calls: `detect` (is it installed and usable, with its version and login state where the CLI can say), `ask` (send one prompt, get the reply text and usage, or the kind of failure), and `limits` (the usage limit where the route reports one, otherwise "unknown"). A failed ask is one of `timeout`, `limit`, `logged-out`, `malformed` (output the route cannot read) or `error`. Running and code checks never use a route; PR7's judges will.
 
-| Type | What it starts | Reply | Login from |
-| --- | --- | --- | --- |
-| `fake` | nothing; replays a script file | the first scripted reply whose `when` is in the prompt | not needed |
-| `opencode-cli` | `opencode run -m <model> --format json` | JSON lines: `part.type` "text" holds the text, "step-finish" holds `tokens` and `cost` | `opencode auth list --format json` lists the model's provider |
-| `claude-cli` | `claude -p --output-format json --model <model>` | one JSON object: `result`, `is_error`, `usage`, `total_cost_usd` | `claude auth status`, reading only `loggedIn` and `authMethod` |
-| `codex-cli` | `codex exec --skip-git-repo-check --json [-m <model>] -` | JSON lines: `item.completed` with an `agent_message` item, usage on `turn.completed` | `codex login status` |
-| `openai-http` | a POST to `<url>/chat/completions` with fetch | `choices[0].message.content`, `usage` | whether `key_env` is set, and whether `<url>/models` accepts it |
+| Type           | What it starts                                           | Reply                                                                                  | Login from                                                      |
+| -------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `fake`         | nothing; replays a script file                           | the first scripted reply whose `when` is in the prompt                                 | not needed                                                      |
+| `opencode-cli` | `opencode run -m <model> --format json`                  | JSON lines: `part.type` "text" holds the text, "step-finish" holds `tokens` and `cost` | `opencode auth list --format json` lists the model's provider   |
+| `claude-cli`   | `claude -p --output-format json --model <model>`         | one JSON object: `result`, `is_error`, `usage`, `total_cost_usd`                       | `claude auth status`, reading only `loggedIn` and `authMethod`  |
+| `codex-cli`    | `codex exec --skip-git-repo-check --json [-m <model>] -` | JSON lines: `item.completed` with an `agent_message` item, usage on `turn.completed`   | `codex login status`                                            |
+| `openai-http`  | a POST to `<url>/chat/completions` with fetch            | `choices[0].message.content`, `usage`                                                  | whether `key_env` is set, and whether `<url>/models` accepts it |
 
 Each CLI is started with no shell, in an empty temporary folder so no project file shapes the answer, with the prompt written to its input and the input then closed, and through the runner's `runCommand`, so a timeout ends its whole process tree. All three read the prompt from their input, which keeps a long prompt off the command line; opencode waits for ever if its input is left open. MoLabel never reads a login or credentials file: login state comes from the CLI's own status command. A key is read only from the environment variable `key_env` names, is sent only as the `Authorization` header, and is replaced by `***` in any error text. `molabel.toml` refuses a `key` setting.
 
