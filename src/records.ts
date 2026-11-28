@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Evidence } from "./stats.ts";
 
 /** Bumped when a shape changes. A later version may add fields, and old records must still load. */
 export const RECORD_VERSION = 1;
@@ -202,28 +203,29 @@ export interface RunRecord {
 }
 
 /**
- * A final result: the decision a finished plan gave one comparison, which is a check and an
- * ordered pair of variants. A finished plan's trials and verdicts can no longer change, so it
- * has one final result per comparison, and the first report that reaches it stores it. Later
- * reports count these records to say how many final results a comparison has had. Added after
- * the first version of the store; records written before it still load.
+ * One look: the evidence a finished plan gave one comparison, which is a check and an ordered
+ * pair of variants. A finished plan's trials and verdicts can no longer change, so it has one
+ * look per comparison however many claims read it, and the first report that reaches it
+ * stores it. It holds no claim's outcome: each claim decides from `evidence` with its own
+ * `improve_by` and `regress_by`. Later reports count these records to say how many final
+ * results a comparison has had. Added after the first version of the store; records written
+ * before it still load.
  */
 export interface DecisionRecord {
   readonly v: number;
   readonly kind: "decision";
   readonly plan: Hash;
-  /** Key of the check the claim is measured by. */
+  /** Key of the check the comparison is measured by. */
   readonly check: Hash;
   /** Keys of the left and right variant records. */
   readonly left: Hash;
   readonly right: Hash;
-  readonly result: "better" | "worse" | "cannot tell";
-  readonly reason: string | null;
-  readonly weak: boolean;
-  /** Left minus right as a share, and its 95% interval. Null when there was no interval. */
-  readonly estimate: number | null;
-  readonly low: number | null;
-  readonly high: number | null;
+  /**
+   * The slot counts, the group sizes, whether every verdict is unknown, and the estimate and
+   * 95% interval of left minus right as a share: with unknowns as 0.5, and counted against
+   * "better" and against "worse".
+   */
+  readonly evidence: Evidence;
 }
 
 export type AnyRecord =
@@ -350,7 +352,7 @@ function identityOf(record: AnyRecord): Json {
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
     case "decision":
-      // The result is left out: a plan gives one final result per comparison.
+      // The evidence is left out: a finished plan gives one look per comparison.
       return { plan: record.plan, check: record.check, left: record.left, right: record.right };
   }
 }

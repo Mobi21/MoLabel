@@ -4,8 +4,10 @@ import {
   clusterInterval,
   type Decision,
   decide,
+  decideFrom,
   type FamilyDifference,
   familyDifferences,
+  gatherEvidence,
   type PairedSlot,
   type SideCounts,
   studentTQuantile,
@@ -57,6 +59,21 @@ test("the t point matches published values for whole and fractional degrees of f
     assert.equal(Number(studentTQuantile(0.975, df).toPrecision(6)), printed);
   }
   close(studentTQuantile(0.975, 1), Math.tan(0.475 * Math.PI), 1e-13);
+  // Large degrees of freedom: mpmath 1.3.0 at 40 digits, inverting the same distribution
+  // through its incomplete beta function. Bisection loses digits here; the expansion in
+  // powers of 1 / df that replaces it above 10,000 must match to 1e-14 relative. At 10,000
+  // itself bisection still runs, within its 1e-12.
+  close(studentTQuantile(0.975, 10_000), 1.9602012398906263, 1e-12);
+  for (const [p, df, expected] of [
+    [0.975, 10_001, 1.9602012161646412],
+    [0.975, 1e6, 1.959966356814107],
+    [0.975, 1e8, 1.9599640082627667],
+    [0.999, 10_001, 3.091047434498081],
+    [0.999, 1e6, 3.09024045631652],
+    [0.999, 1e8, 3.0902323876691056],
+  ] as const) {
+    close(studentTQuantile(p, df), expected, 1e-14);
+  }
   close(studentTQuantile(0.975, 2), 0.95 / Math.sqrt(0.0975 / 2), 1e-13);
   assert.equal(studentTQuantile(0.5, 3), 0);
   assert.throws(() => studentTQuantile(0.975, 0), RangeError);
@@ -375,4 +392,52 @@ test("the first rule that applies wins", () => {
   ]);
   // Weak is added to the outcome last.
   assert.deepEqual(summary(decision(groupsOf(6, "no", "yes"))), ["worse", null, true]);
+});
+
+/**
+ * The reviewer's case: 18 groups of one family, ten cases per family, and in each family one
+ * case where only the left variant fails. Every family difference is exactly -0.1, so the true
+ * interval is -0.1 to -0.1, which is not below minus 0.1.
+ */
+const ONE_EXTRA_FAILURE: PairedSlot[] = Array.from({ length: 18 }, (_, g) =>
+  Array.from({ length: 10 }, (_, c) =>
+    slot({ group: `g${g}`, family: `f${g}`, case: `c${g}-${c}` }, c === 0 ? "no" : "yes", "yes"),
+  ),
+).flat();
+
+test("a difference exactly at a threshold cannot tell, in either direction", () => {
+  const worse = decision(ONE_EXTRA_FAILURE, { regressBy: 0.1 });
+  assert.deepEqual(summary(worse), ["cannot tell", null, false]);
+  const swapped = ONE_EXTRA_FAILURE.map((entry) => ({
+    ...entry,
+    left: entry.right,
+    right: entry.left,
+  }));
+  assert.deepEqual(summary(decision(swapped, { improveBy: 0.1 })), ["cannot tell", null, false]);
+  // Compensated sums give the exact bounds here.
+  assert.deepEqual([worse.interval?.low, worse.interval?.high], [-0.1, -0.1]);
+});
+
+test("a bound past its threshold by a real margin still decides", () => {
+  // One verdict in a million past the threshold is far above the tolerance.
+  assert.deepEqual(summary(decision(ONE_EXTRA_FAILURE, { regressBy: 0.1 - 1e-6 })), [
+    "worse",
+    null,
+    false,
+  ]);
+  const swapped = ONE_EXTRA_FAILURE.map((entry) => ({
+    ...entry,
+    left: entry.right,
+    right: entry.left,
+  }));
+  assert.deepEqual(summary(decision(swapped, { improveBy: 0.1 - 1e-6 })), ["better", null, false]);
+});
+
+test("claims with other settings decide from the same evidence", () => {
+  // An interval of -1 to -1: worse past a regression setting of 0, not past one of 1.
+  const evidence = gatherEvidence(10, groupsOf(10, "no", "yes"));
+  assert.deepEqual([evidence.interval?.low, evidence.interval?.high], [-1, -1]);
+  const settings = { finished: true, improveBy: 0 };
+  assert.equal(decideFrom(evidence, { ...settings, regressBy: 0 }).result, "worse");
+  assert.equal(decideFrom(evidence, { ...settings, regressBy: 1 }).result, "cannot tell");
 });

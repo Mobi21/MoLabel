@@ -3,10 +3,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { EXIT_OK, EXIT_REGRESSION, runCli } from "./cli.ts";
+import { loadConfig } from "./config.ts";
 import { takeRunLock } from "./lock.ts";
 import { CASES_TEXT, withProject } from "./project.test-data.ts";
 import { type EvaluationSettings, evaluationHash, type VerdictValue } from "./records.ts";
-import { evaluationDifference, type Report, rates } from "./report.ts";
+import { evaluationDifference, makeReport, type Report, rates } from "./report.ts";
+import { Store } from "./store.ts";
 
 test("the three rates and the unknown share of a fixed set of verdicts", () => {
   const values: VerdictValue[] = [
@@ -176,15 +178,18 @@ const id = process.env.MOLABEL_CASE;
 writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), settings.carry ? \`right \${id}\` : "wrong");
 `;
 
-function wideProject(cases: number): Record<string, string> {
-  const lines = Array.from({ length: cases }, (_, index) =>
+function wideCases(cases: number): string {
+  return Array.from({ length: cases }, (_, index) =>
     JSON.stringify({
       id: `w${index}`,
       input: `case ${index}`,
       key: `right w${index}`,
       group: `g${index}`,
     }),
-  );
+  ).join("\n");
+}
+
+function wideProject(cases: number): Record<string, string> {
   const claims = `
 [claims.sloppy-holds-up]
 text = "Sloppy is as good"
@@ -194,7 +199,7 @@ right = "careful"
 `;
   return {
     "molabel.toml": config(claims),
-    "cases.jsonl": lines.join("\n"),
+    "cases.jsonl": wideCases(cases),
     "agent.mjs": WIDE_AGENT,
   };
 }
@@ -266,17 +271,141 @@ test("a final result found while another molabel holds the project is printed, n
     try {
       const held = await runCli(["report"], { cwd: directory });
       assert.equal(held.exitCode, EXIT_REGRESSION);
+      assert.match(held.stdout, /sloppy-holds-up: worse: sloppy is worse than careful/);
       assert.match(
         held.stdout,
-        /1 final results are not recorded yet, because another molabel holds the project/,
+        /this final result is not recorded yet; 0 recorded final results for sloppy against careful on correct/,
+      );
+      assert.doesNotMatch(held.stdout, /final result 1/);
+      assert.match(
+        held.stdout,
+        /1 final results are not recorded yet, because another molabel holds the project, so the final-result counts shown are of recorded results only/,
+      );
+      const json = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+      assert.equal(json.unrecorded, 1);
+      assert.deepEqual(
+        [json.claims.list[0].decision.recorded, json.claims.list[0].decision.finals],
+        [false, 0],
       );
     } finally {
       lock.release();
     }
     const after = await runCli(["report", "--json"], { cwd: directory });
     assert.equal(JSON.parse(after.stdout).unrecorded, 0);
-    assert.doesNotMatch((await runCli(["report"], { cwd: directory })).stdout, /not recorded/);
+    const text = (await runCli(["report"], { cwd: directory })).stdout;
+    assert.doesNotMatch(text, /not recorded/);
+    assert.match(text, /final result 1 for sloppy against careful on correct/);
   });
+});
+
+test("a look another report stores between this report's read and its lock is counted", async () => {
+  await withProject(wideProject(10), async (directory) => {
+    // Two finished plans of one comparison: 10 cases, then 11. No report has run.
+    await cli(directory, "run", "--go");
+    await cli(directory, "grade");
+    writeFileSync(join(directory, "cases.jsonl"), wideCases(11));
+    await cli(directory, "run", "--go");
+    await cli(directory, "grade");
+    // This report reads the 11-case plan with no look stored. Before it takes the lock, a
+    // report on the 10-case plan stores its own look, as another process could.
+    const result = await runCli(["report"], {
+      cwd: directory,
+      reportLock: (folder) => {
+        writeFileSync(join(directory, "cases.jsonl"), wideCases(10));
+        const other = new Store(folder);
+        try {
+          const made = makeReport(loadConfig(directory), other, { heldOut: false });
+          assert.equal(made.toRecord.length, 1);
+          other.commit({ records: made.toRecord });
+        } finally {
+          other.close();
+          writeFileSync(join(directory, "cases.jsonl"), wideCases(11));
+        }
+        return takeRunLock(folder);
+      },
+    });
+    assert.equal(result.exitCode, EXIT_REGRESSION, result.stderr);
+    assert.match(result.stdout, /final result 2 for sloppy against careful on correct/);
+    const store = new Store(join(directory, ".molabel"));
+    try {
+      assert.equal(store.count("decision"), 2);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+/** Two claims on one comparison with regression settings 0 and 1, in the given order. */
+function twoClaims(order: readonly number[]): string {
+  return order
+    .map(
+      (regressBy) => `
+[claims.regress-${regressBy}]
+text = "Sloppy is not worse by more than ${regressBy}"
+measure = "correct"
+left = "sloppy"
+right = "careful"
+regress_by = ${regressBy}
+`,
+    )
+    .join("");
+}
+
+test("two claims on one comparison share one look, whatever their order", async () => {
+  const bodies: unknown[] = [];
+  for (const order of [
+    [0, 1],
+    [1, 0],
+  ]) {
+    await withProject(
+      { ...wideProject(10), "molabel.toml": config(twoClaims(order)) },
+      async (directory) => {
+        await cli(directory, "run", "--go");
+        await cli(directory, "grade");
+        // The first report stores the look, the second reads it back.
+        for (let report = 0; report < 2; report += 1) {
+          const result = await runCli(["report", "--json"], { cwd: directory });
+          assert.equal(result.exitCode, EXIT_REGRESSION, result.stderr);
+          const outcomes = Object.fromEntries(
+            (JSON.parse(result.stdout) as Report).claims.list.map((claim) => [
+              claim.name,
+              claim.decision.state === "decided"
+                ? [
+                    claim.decision.result,
+                    claim.decision.finals,
+                    claim.decision.interval?.low,
+                    claim.decision.interval?.high,
+                  ]
+                : claim.decision.state,
+            ]),
+          );
+          assert.deepEqual(outcomes, {
+            "regress-0": ["worse", 1, -1, -1],
+            "regress-1": ["cannot tell", 1, -1, -1],
+          });
+        }
+        const store = new Store(join(directory, ".molabel"));
+        try {
+          const looks = store.list("decision");
+          assert.equal(looks.length, 1);
+          bodies.push(looks[0]?.record);
+        } finally {
+          store.close();
+        }
+      },
+    );
+  }
+  // The stored look holds evidence, not either claim's outcome, so the order changes nothing.
+  assert.deepEqual(bodies[0], bodies[1]);
+  assert.deepEqual(Object.keys((bodies[0] as { evidence: object }).evidence).sort(), [
+    "againstBetter",
+    "againstWorse",
+    "allUnknown",
+    "expected",
+    "interval",
+    "paired",
+    "sizes",
+  ]);
 });
 
 test("a plan no run has saved gives no decision", async () => {

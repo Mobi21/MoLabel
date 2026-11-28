@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, loadConfig } from "./config.ts";
 import { type GradeSummary, grade } from "./grade.ts";
-import { LockedError, takeRunLock } from "./lock.ts";
+import { LockedError, type RunLock, takeRunLock } from "./lock.ts";
 import { makePlan, type Plan } from "./plan.ts";
 import type { TrialRecord } from "./records.ts";
 import { makeReport, reportText } from "./report.ts";
@@ -41,6 +41,11 @@ export interface CliOptions {
   readonly progress?: (line: string) => void;
   /** Aborted to stop a run: the running commands are ended and their trials not stored. */
   readonly stop?: AbortSignal;
+  /**
+   * Takes the run lock for `report`, `takeRunLock` by default. A test passes its own to act
+   * between the report's first read and its lock, as another process could.
+   */
+  readonly reportLock?: (directory: string) => RunLock;
 }
 
 const USAGE = `Usage: molabel [--version] [--help]
@@ -236,36 +241,42 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
 }
 
 /**
- * Prints the report. A final result reached for the first time is stored, so later reports
- * can count the final results of each comparison; storing it takes the run lock. A report
- * with nothing new to store only reads and takes no lock. If another molabel holds the lock,
- * the report is printed and says the result is not recorded yet.
+ * Prints the report. A look reached for the first time is stored, so later reports can count
+ * the final results of each comparison. A report with nothing new to store only reads and
+ * takes no lock. Otherwise it takes the run lock, stores the new looks, a look another report
+ * stored first being skipped by its key, and makes the report again under the lock, so the
+ * counts it prints are the stored ones. If another molabel holds the lock, the report is
+ * printed from what it read and says its final results are not recorded yet.
  */
 function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
   const config = loadConfig(options.cwd);
+  const heldOut = { heldOut: flags.has("--held-out") };
   let unrecorded: string | undefined;
   const report = withStoredRecords(options.cwd, (store) => {
-    const made = makeReport(config, store, { heldOut: flags.has("--held-out") });
-    if (store !== null && made.toRecord.length > 0) {
-      try {
-        const lock = takeRunLock(join(options.cwd, STORE_DIR));
-        try {
-          store.commit({ records: made.toRecord });
-        } finally {
-          lock.release();
-        }
-      } catch (error) {
-        if (!(error instanceof LockedError)) {
-          throw error;
-        }
-        unrecorded = `${made.toRecord.length} final results are not recorded yet, because another molabel holds the project. The next report records them.`;
-      }
+    const first = makeReport(config, store, heldOut);
+    if (store === null || first.toRecord.length === 0) {
+      return first;
     }
-    return made;
+    let lock: RunLock;
+    try {
+      lock = (options.reportLock ?? takeRunLock)(join(options.cwd, STORE_DIR));
+    } catch (error) {
+      if (!(error instanceof LockedError)) {
+        throw error;
+      }
+      unrecorded = `${first.toRecord.length} final results are not recorded yet, because another molabel holds the project, so the final-result counts shown are of recorded results only. The next report records them.`;
+      return first;
+    }
+    try {
+      store.commit({ records: first.toRecord });
+      return makeReport(config, store, heldOut);
+    } finally {
+      lock.release();
+    }
   });
   const { toRecord, ...shown } = report;
   const stdout = flags.has("--json")
-    ? `${JSON.stringify({ ...shown, unrecorded: unrecorded === undefined ? 0 : toRecord.length }, null, 2)}\n`
+    ? `${JSON.stringify({ ...shown, unrecorded: toRecord.length }, null, 2)}\n`
     : reportText(report, config, { unrecorded });
   const regression = report.claims.list.some(
     (claim) =>

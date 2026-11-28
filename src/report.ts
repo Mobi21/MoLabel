@@ -13,7 +13,8 @@ import {
 } from "./records.ts";
 import {
   type Decision,
-  decide,
+  decideFrom,
+  gatherEvidence,
   MAX_MISSING_PERCENT,
   MIN_EFFECTIVE_GROUPS,
   type PairedSlot,
@@ -79,8 +80,13 @@ export type ClaimDecision =
   | { readonly state: "refused"; readonly difference: string }
   | ({
       readonly state: "decided";
-      /** Final results stored for this check and pair of variants, this one included. */
+      /**
+       * Final results stored for this check and pair of variants, across plans. A look this
+       * report found but has not stored is not counted.
+       */
       readonly finals: number;
+      /** Whether this plan's look at the comparison is stored. Never on an interim result. */
+      readonly recorded: boolean;
     } & Decision);
 
 export interface Report {
@@ -108,8 +114,9 @@ export interface Report {
     }[];
   };
   /**
-   * Final results this report reached that are not stored yet. The command stores them under
-   * the run lock; a report with none to store only reads.
+   * Looks this report reached that are not stored yet, one per plan, check and pair of
+   * variants however many claims read it. The command stores them under the run lock and
+   * makes the report again; a report with none to store only reads.
    */
   readonly toRecord: readonly DecisionRecord[];
   readonly checks: readonly {
@@ -246,7 +253,7 @@ export function makeReport(
       .evaluation;
   const stored = (store?.list("decision") ?? []).map((entry) => entry.record);
   const toRecord: DecisionRecord[] = [];
-  const known = (): DecisionRecord[] => [...stored, ...toRecord];
+  const planFinished = unfinished.trials === 0 && unfinished.ungraded === 0;
   const variantsByName = new Map(config.variants.map((variant) => [variant.name, variant]));
   const claimDecision = (claim: Config["claims"][number]): ClaimDecision => {
     if (saved === undefined) {
@@ -292,36 +299,37 @@ export function makeReport(
     if (difference !== null) {
       return { state: "refused", difference };
     }
-    const decision = decide({
-      finished: unfinished.trials === 0 && unfinished.ungraded === 0,
-      expected,
-      slots,
-      improveBy: claim.record.improveBy,
-      regressBy: claim.record.regressBy,
-    });
     const comparison = (record: DecisionRecord): boolean =>
       record.check === check.key && record.left === left.key && record.right === right.key;
-    if (decision.result !== "interim") {
-      const record: DecisionRecord = {
+    const thisLook = (record: DecisionRecord): boolean =>
+      record.plan === saved.key && comparison(record);
+    // A finished plan's look is decided from its stored evidence when there is some, so every
+    // claim on this comparison reads one look, whatever order the claims come in.
+    const look = planFinished ? stored.find(thisLook) : undefined;
+    const pending = planFinished ? toRecord.find(thisLook) : undefined;
+    const evidence = look?.evidence ?? pending?.evidence ?? gatherEvidence(expected, slots);
+    if (planFinished && look === undefined && pending === undefined) {
+      toRecord.push({
         v: RECORD_VERSION,
         kind: "decision",
         plan: saved.key,
         check: check.key,
         left: left.key,
         right: right.key,
-        result: decision.result,
-        reason: decision.reason,
-        weak: decision.weak,
-        estimate: decision.interval?.estimate ?? null,
-        low: decision.interval?.low ?? null,
-        high: decision.interval?.high ?? null,
-      };
-      if (!known().some((entry) => entry.plan === saved.key && comparison(entry))) {
-        toRecord.push(record);
-      }
+        evidence,
+      });
     }
-    const finals = known().filter(comparison).length;
-    return { state: "decided", finals, ...decision };
+    const decision: Decision = decideFrom(evidence, {
+      finished: planFinished,
+      improveBy: claim.record.improveBy,
+      regressBy: claim.record.regressBy,
+    });
+    return {
+      state: "decided",
+      finals: stored.filter(comparison).length,
+      recorded: look !== undefined,
+      ...decision,
+    };
   };
 
   // The finished trials of each variant in this report's cases and repeats.
@@ -489,11 +497,14 @@ function claimDetail(claim: ClaimEntry): string | null {
       `${decision.sizes.groups} groups (${decision.effectiveGroups.toFixed(1)} effective)`,
     );
   }
+  const comparison = `${claim.left} against ${claim.right} on ${claim.measure}`;
   parts.push(
     `${decision.paired} of ${decision.expected} slots paired`,
     decision.result === "interim"
-      ? `${decision.finals} final results so far for ${claim.left} against ${claim.right} on ${claim.measure}`
-      : `final result ${decision.finals} for ${claim.left} against ${claim.right} on ${claim.measure}`,
+      ? `${decision.finals} final results so far for ${comparison}`
+      : decision.recorded
+        ? `final result ${decision.finals} for ${comparison}`
+        : `this final result is not recorded yet; ${decision.finals} recorded final results for ${comparison}`,
   );
   return parts.join("; ");
 }

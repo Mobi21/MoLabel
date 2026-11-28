@@ -145,10 +145,13 @@ test("a measurement's stage is part of its key, and one without a stage keeps it
   assert.equal(keyOf({ ...usage, value: 7 }), keyOf(usage));
 });
 
-test("a decision's key is its plan and comparison, not its result", () => {
+test("a decision's key is its plan and comparison, not its evidence", () => {
   const decision = SAMPLES.find((sample) => sample.kind === "decision");
   assert.ok(decision?.kind === "decision");
-  assert.equal(keyOf({ ...decision, result: "better", low: 0.1 }), keyOf(decision));
+  assert.equal(
+    keyOf({ ...decision, evidence: { ...decision.evidence, interval: null } }),
+    keyOf(decision),
+  );
   assert.notEqual(keyOf({ ...decision, right: "8".repeat(64) }), keyOf(decision));
   assert.notEqual(keyOf({ ...decision, plan: "9".repeat(64) }), keyOf(decision));
 });
