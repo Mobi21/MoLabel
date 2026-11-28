@@ -26,3 +26,4 @@ jobs:
       - run: npm install --global .
       - run: npm run check:bin
       - run: npm run check:kill
+      - run: npm run check:resume
