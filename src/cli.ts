@@ -258,11 +258,13 @@ function planText(plan: Plan, ran: RunSummary | null): string {
 
 async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
   const project = options.cwd;
-  // Held from before the working tree is hashed and the stored trials are read until the
-  // last trial is committed, so two runs never plan and run the same trial.
+  // Hashed before the lock is taken: any change after this hash, before or during the
+  // trials, is caught by the hash after them.
+  const { config, repo, tree } = loadProject(project);
+  // Held from before the stored trials are read until the last trial is committed, so two
+  // runs never plan and run the same trial.
   const lock = flags.has("--go") ? takeRunLock(join(project, STORE_DIR)) : null;
   try {
-    const { config, repo, tree } = loadProject(project);
     const stored = storedTrials(project);
     const plan = makePlan(config, stored.trials, {
       heldOut: flags.has("--held-out"),
@@ -338,11 +340,11 @@ function gradeText(summary: GradeSummary, config: Config): string {
 
 async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
   const project = options.cwd;
+  const { config } = loadProject(project);
   // The same lock as run --go, so grading never reads a trial that is half written by a run
   // and two grades never answer the same check twice.
   const lock = takeRunLock(join(project, STORE_DIR));
   try {
-    const { config } = loadProject(project);
     const store = new Store(join(project, STORE_DIR));
     let summary: GradeSummary;
     try {
@@ -673,7 +675,7 @@ function cleanCommand(options: CliOptions): CliResult {
     const stdout =
       removed.length === 0
         ? "No worktrees to remove.\n"
-        : `Removed ${removed.length} worktrees from ${where}: ${removed.join(", ")}. The store is unchanged.\n`;
+        : `Removed ${removed.length === 1 ? "1 worktree" : `${removed.length} worktrees`} from ${where}: ${removed.join(", ")}. The store is unchanged.\n`;
     return { exitCode: EXIT_OK, stdout, stderr: "" };
   } finally {
     lock.release();

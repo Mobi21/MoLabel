@@ -196,13 +196,17 @@ export function linkFolder(target: string, path: string): void {
   symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 }
 
-/** One hash of the lockfiles present in a folder, so two folders can be compared. */
+/**
+ * One hash of the lockfiles present in a folder, so two folders can be compared. Line endings
+ * are read as "\n", because git may check a worktree's files out with "\r\n" when the main
+ * checkout's copy has "\n".
+ */
 export function lockState(folder: string): Hash {
   const present: [string, Hash][] = [];
   for (const name of LOCKFILES) {
     const path = join(folder, name);
     if (existsSync(path)) {
-      present.push([name, hashText(readFileSync(path))]);
+      present.push([name, hashText(readFileSync(path, "latin1").replaceAll("\r\n", "\n"))]);
     }
   }
   return hashJson(present);
@@ -303,11 +307,6 @@ export async function prepareWorktree(options: {
   const { repo, project, ref, link } = options;
   const base = join(project, STORE_FOLDER, WORKTREES);
   mkdirSync(base, { recursive: true });
-  // So the user's git status never lists the worktrees, even when .molabel is not ignored.
-  const ignore = join(base, ".gitignore");
-  if (!existsSync(ignore)) {
-    writeFileSync(ignore, "*\n");
-  }
   const name = worktreeName(ref);
   const folder = join(base, name);
   const stateFile = join(base, `${name}.json`);

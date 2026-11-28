@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -34,9 +34,17 @@ function readHolder(file: string): number | null {
  * exclusive SQLite lock on `run.lock`, held by an open transaction. The operating system drops
  * it when the holder ends, killed or not, so a lock never outlives its process. `run.pid`
  * names the holder for the message a second run prints.
+ *
+ * Every command that writes to the store folder takes this lock first, so this is where the
+ * folder is made, with a `.gitignore` of `*` that keeps the store and the worktrees `compare`
+ * keeps in it out of the project's `git status`.
  */
 export function takeRunLock(directory: string): RunLock {
   mkdirSync(directory, { recursive: true });
+  const ignore = join(directory, ".gitignore");
+  if (!existsSync(ignore)) {
+    writeFileSync(ignore, "*\n");
+  }
   const pidFile = join(directory, "run.pid");
   const db = new DatabaseSync(join(directory, "run.lock"), { timeout: 0 });
   try {

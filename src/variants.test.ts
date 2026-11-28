@@ -12,9 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { takeRunLock } from "./lock.ts";
 import {
   findRepo,
   linkFolder,
+  lockState,
   prepareWorktree,
   type Repo,
   removeLink,
@@ -171,6 +173,21 @@ test("a link is removed without touching its target", () => {
   }
 });
 
+test("lockfiles that differ only in line endings are the same", () => {
+  const folder = mkdtempSync(join(tmpdir(), "molabel lock "));
+  try {
+    mkdirSync(join(folder, "a"));
+    mkdirSync(join(folder, "b"));
+    writeFileSync(join(folder, "a", "package-lock.json"), '{\n  "v": 3\n}\n');
+    writeFileSync(join(folder, "b", "package-lock.json"), '{\r\n  "v": 3\r\n}\r\n');
+    assert.equal(lockState(join(folder, "a")), lockState(join(folder, "b")));
+    writeFileSync(join(folder, "b", "package-lock.json"), '{\r\n  "v": 4\r\n}\r\n');
+    assert.notEqual(lockState(join(folder, "a")), lockState(join(folder, "b")));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("a worktree is made, reused, and made again when deleted or broken", async () => {
   await withRepo(async (root, repo) => {
     mkdirSync(join(root, "node_modules", "dep"), { recursive: true });
@@ -186,6 +203,8 @@ test("a worktree is made, reused, and made again when deleted or broken", async 
         link: ["node_modules"],
       });
 
+    // As compare does: the lock makes the store folder, with the .gitignore that hides it.
+    takeRunLock(join(root, ".molabel")).release();
     const first = await prepare();
     assert.equal(first.made, true);
     assert.deepEqual(first.dependencies, { how: "linked", folders: ["node_modules"] });
