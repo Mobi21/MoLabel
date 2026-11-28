@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   type Case,
   type Check,
+  type CommandTest,
   type Config,
   OWN_MEASUREMENT,
   PROJECT_PLACEHOLDER,
@@ -76,7 +77,8 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
  * and its whole process tree ended at the timeout. Returns null when `stop` ended it.
  */
 async function askCommand(
-  check: Check & { readonly test: { readonly type: "command" } },
+  test: CommandTest,
+  stage: string,
   content: Buffer,
   expected: string | null,
   project: string,
@@ -88,14 +90,14 @@ async function askCommand(
     writeFileSync(output, content);
     const extra: Record<string, string> = {
       MOLABEL_OUTPUT_FILE: output,
-      MOLABEL_STAGE: check.stage,
+      MOLABEL_STAGE: stage,
     };
     if (expected !== null) {
       extra.MOLABEL_KEY_FILE = join(folder, "key");
       writeFileSync(extra.MOLABEL_KEY_FILE, expected);
     }
-    const argv = check.test.command.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, project));
-    const timeoutMs = Math.round(check.test.timeoutS * 1000);
+    const argv = test.command.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, project));
+    const timeoutMs = Math.round(test.timeoutS * 1000);
     const ended = await runCommand(argv, folder, commandEnvironment(extra), timeoutMs, stop);
     if (ended.cut === "stopped") {
       return null;
@@ -122,6 +124,7 @@ export async function answer(
   stop?: AbortSignal,
 ): Promise<VerdictValue | null> {
   const { check } = wanted;
+  const { test } = check;
   if (wanted.output === null) {
     return unknown(`the trial wrote no ${check.stage} stage`);
   }
@@ -130,27 +133,34 @@ export async function answer(
   if (content === undefined) {
     return unknown(`the ${check.stage} output is not in the store`);
   }
-  const expected = check.test.key ? wanted.case.expected : null;
-  if (check.test.key && expected === null) {
-    return unknown(`case ${wanted.case.record.id} has no key`);
+  const noKey = unknown(`case ${wanted.case.record.id} has no key`);
+  const expected = test.key ? wanted.case.expected : null;
+  if (test.key && expected === null) {
+    return noKey;
   }
   const text = content.toString("utf8");
-  switch (check.test.type) {
+  switch (test.type) {
     case "contains":
-      return yesNo(text.includes(expected ?? (check.test.value as string)));
-    case "equals":
-      return yesNo(text.trim() === (expected ?? (check.test.value as string)).trim());
+    case "equals": {
+      const target = test.key ? expected : test.value;
+      if (target === null) {
+        return noKey;
+      }
+      return yesNo(
+        test.type === "contains" ? text.includes(target) : text.trim() === target.trim(),
+      );
+    }
     case "json": {
       const parsed = parseJson(text);
       if (!parsed.ok) {
         return yesNo(false);
       }
       const value = parsed.value;
-      if (check.test.fields.length > 0) {
+      if (test.fields.length > 0) {
         if (typeof value !== "object" || value === null || Array.isArray(value)) {
           return yesNo(false);
         }
-        if (!check.test.fields.every((field) => Object.hasOwn(value, field))) {
+        if (!test.fields.every((field) => Object.hasOwn(value, field))) {
           return yesNo(false);
         }
       }
@@ -164,13 +174,7 @@ export async function answer(
       return yesNo(canonicalJson(value) === canonicalJson(key.value));
     }
     case "command":
-      return askCommand(
-        check as Check & { readonly test: { readonly type: "command" } },
-        content,
-        expected,
-        project,
-        stop,
-      );
+      return askCommand(test, check.stage, content, expected, project, stop);
   }
 }
 

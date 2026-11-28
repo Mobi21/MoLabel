@@ -248,8 +248,8 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   if (first === undefined || first === "--help" || first === "-h") {
     return { exitCode: EXIT_OK, stdout: USAGE, stderr: "" };
   }
-  const allowed = FLAGS[first];
-  if (allowed === undefined || !Object.hasOwn(FLAGS, first)) {
+  const allowed = Object.hasOwn(FLAGS, first) ? FLAGS[first] : undefined;
+  if (allowed === undefined) {
     return usageError(`unknown argument ${first}`);
   }
   const unknown = rest.find((flag) => !allowed.has(flag));

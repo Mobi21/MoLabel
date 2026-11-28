@@ -83,20 +83,25 @@ export interface Case {
  * What a code check tests. With `key` the case's key is the expected text (`contains`,
  * `equals`) or the expected JSON (`json`), or is handed to the command (`command`).
  */
-export type CheckTest =
-  | {
-      readonly type: "contains" | "equals";
-      readonly key: boolean;
-      /** The expected text when `key` is false. */
-      readonly value: string | null;
-    }
-  | { readonly type: "json"; readonly key: boolean; readonly fields: readonly string[] }
-  | {
-      readonly type: "command";
-      readonly key: boolean;
-      readonly command: readonly string[];
-      readonly timeoutS: number;
-    };
+export type CheckTest = TextTest | JsonTest | CommandTest;
+
+/** Compares with the key, or with a fixed value: never both, never neither. */
+export type TextTest =
+  | { readonly type: "contains" | "equals"; readonly key: true; readonly value: null }
+  | { readonly type: "contains" | "equals"; readonly key: false; readonly value: string };
+
+export interface JsonTest {
+  readonly type: "json";
+  readonly key: boolean;
+  readonly fields: readonly string[];
+}
+
+export interface CommandTest {
+  readonly type: "command";
+  readonly key: boolean;
+  readonly command: readonly string[];
+  readonly timeoutS: number;
+}
 
 /** A code check from `[checks.<name>]`: one question asked of one stage of every trial. */
 export interface Check {
@@ -454,7 +459,10 @@ function parseChecks(value: TomlValue | undefined, stages: readonly string[], fa
       if (text !== undefined && typeof text !== "string") {
         fail(at("value"), "value must be a string");
       }
-      test = { type: checkType, key, value: text ?? null };
+      test =
+        text === undefined
+          ? { type: checkType, key: true, value: null }
+          : { type: checkType, key: false, value: text };
     } else if (checkType === "json") {
       const fields = stringList(
         table.fields ?? [],

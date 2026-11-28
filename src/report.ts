@@ -2,7 +2,7 @@ import type { Config } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
 import { finishedTrials, makePlan, trialSlot } from "./plan.ts";
 import type { Hash, VerdictValue } from "./records.ts";
-import type { Store, Stored } from "./store.ts";
+import type { Store } from "./store.ts";
 
 export interface Rates {
   /** Expected slots for this variant and check. */
@@ -168,7 +168,7 @@ export function makeReport(
   }));
 
   const firstRun = (store?.list("run") ?? []).find(
-    (entry: Stored<"run">) => entry.record.evaluation === plan.evaluation,
+    (entry) => entry.record.evaluation === plan.evaluation,
   );
   const atRunStart = firstRun?.record.claimsFile ?? null;
   return {
