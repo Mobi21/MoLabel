@@ -1,6 +1,6 @@
 # Design
 
-This file describes what MoLabel stores, how a run works, and how code checks grade it. PR4 adds the decision rule and the measured coverage of its interval.
+This file describes what MoLabel stores, how a run works, how code checks grade it, and how a report decides each claim, with the measured coverage of its interval.
 
 ## The store
 
@@ -31,6 +31,7 @@ Each record carries a version number, `v`. A later version may add a field, and 
 | `claim`       | A sentence naming one measure and two variants | `text`, `measure`, `left`, `right`, `improveBy`, `regressBy`, `claimsFile` |
 | `plan`        | What a run set out to do                       | `evaluation`, `variants`, `slots`                                          |
 | `run`         | One `run --go` that started                    | `plan`, `evaluation`, `claimsFile`                                         |
+| `decision`    | The final result of one comparison on a plan   | `plan`, `check`, `left`, `right`                                           |
 
 The exact shapes are in `src/records.ts`. The points below are the ones that are easy to miss.
 
@@ -42,6 +43,7 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 - **A claim** records `claimsFile`, the hash of the claims it came from. Claims live in `molabel.toml`, so the hash is of the claims as read, not of the file's text: a comment or the order of the tables does not change it.
 - **A run record** is stored each time `run --go` starts, before any trial. It names the plan, the trial evaluation hash and the claims hash. The earliest run record under an evaluation hash fixes the claims that results under it are read against. It was added after the first version of the store. Records written before it still load, and a test checks that.
 - **A plan** holds the evaluation settings, the variants and every expected comparison slot: family, case, trial number, stage and check. A slot names its case by the case record's key, not its id. With no checks, each slot has `check: null`, one per stage, exactly as before checks existed, so a plan saved then keeps its key. With checks, there is one slot per check, on that check's stage, carrying the check's key. A stage no check looks at has no slot. The plan was added after the first version of the store. Records written before it still load, and its kind keeps `v` at 1 because no earlier shape changed.
+- **A decision** is a final result: what a finished plan gave one comparison, which is a check and an ordered pair of variants. It stores the result, the reason, the weak mark, the estimate and the interval, but its key leaves them out, because a finished plan's trials and verdicts can no longer change. It was added after the first version of the store. Records written before it still load, and a test checks that.
 - **The evaluation settings** are what two variants in a comparison must share: the run command as written, the stages, the keys of every case in the config (held-out ones included) and the keys of the checks. The plan stores them in full so a later refusal can name what differs. `TrialRecord.evaluation` is the hash of the run command and the stages only, the two that change how a trial runs, together with `RUNNER_PROTOCOL`, a version of how molabel calls the command. Bumping it makes every stored trial stop counting. So adding a case runs that case alone, editing a case reruns that case, and adding or rewording a check reruns nothing.
 
 ## Running
@@ -72,7 +74,7 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 
 ## Plans and runs
 
-A plan is a pure function of the config and the stored trials. Adding a check gives a new plan, with a new key and slots that carry the check, under the same trial evaluation hash, so every stored trial counts toward it and nothing reruns. The plan saved by an earlier run stays stored as it was. `run --go` saves the plan the config gives each time it starts, even with nothing to run, so after adding a check `run --go` saves the new plan and runs 0 trials. `report` always reads the plan the current config gives, and says when no run has saved it.
+A plan is a pure function of the config and the stored trials. Adding a check gives a new plan, with a new key and slots that carry the check, under the same trial evaluation hash, so every stored trial counts toward it and nothing reruns. The plan saved by an earlier run stays stored as it was. `run --go` saves the plan the config gives each time it starts, even with nothing to run, so after adding a check `run --go` saves the new plan and runs 0 trials. `report` always reads the plan the current config gives, and says when no run has saved it. Its decisions use that plan's slots as the run stored them; see "The decision".
 
 ## Measurements
 
@@ -83,9 +85,63 @@ A measurement is a named number for one trial.
 
 ## Report
 
-`molabel report` prints, for each check and variant, the pass rate (yes over yes and no), the share of verdicts that are unknown, the rate if every unknown were a no and if every unknown were a yes, and how many expected slots have a verdict. It prints each measurement's mean per variant over the trials in the report. `--json` carries the same numbers. Held-out cases are left out unless `--held-out` is given. It only reads: it takes no lock and creates no store. It makes no decision; PR4 adds that.
+`molabel report` prints a decision for each claim, then, for each check and variant, the pass rate (yes over yes and no), the share of verdicts that are unknown, the rate if every unknown were a no and if every unknown were a yes, and how many expected slots have a verdict. It prints each measurement's mean per variant over the trials in the report. `--json` carries the same numbers. Held-out cases are left out unless `--held-out` is given.
 
 When the claims differ from those in force when the first run under the current evaluation hash started, the report's first line says so and gives both hashes. A later run does not move that starting point.
+
+A report only reads, takes no lock and creates no store, with one exception: the first report to reach a final result stores it as a `decision` record, under the run lock, so later reports can count it. A report that finds its final results stored already only reads. If another molabel holds the lock, the report is printed, says the result is not recorded yet, and the next report records it.
+
+`report` exits with code 3 when any claim's final result is "worse" and not weak. Interim, weak and "cannot tell" results exit 0. The other codes are 1 when `run --go` stored failed trials, 64 for a usage error, 75 when the project is locked, 78 for a config error and 130 after Ctrl+C.
+
+## The decision
+
+This is the rule, in the order it is applied. `src/stats.ts` holds it as pure functions, with no input, output or random numbers. `src/report.ts` reads the store and hands it the paired slots.
+
+**Which plan.** A decision uses the plan the config gives now, as a run saved it: its slots are read from the stored plan record. The plan's key covers its slots, so a stored plan with that key has exactly those slots, and a config edited since the run gives a new plan with no stored record. The claim then says "no decision: no run has saved this plan", and `molabel run --go` saves it. A report never falls back to an older saved plan, because that plan's slots belong to another config.
+
+**Comparable runs.** The decision is refused when the two variants' paired trials ran under different trial evaluation hashes, or one variant's under more than one. The message names the difference, the run command, the stages or the runner protocol, read from the saved plans' evaluation settings. A variant declares its settings, so these are what it must not change. Today the report pairs only trials run under the plan's own evaluation hash, so through the command line the refusal cannot happen. It guards the pairing for PR5, where variants run from other checkouts.
+
+**What is estimated.** A claim names one check. Each slot of the saved plan with that check has a value on each variant: yes is 1, no is 0, unknown is 0.5. A check on parts will give its slot the average over the slot's parts, so parts are never paired one by one. A family's value is an average taken in steps: checks within a stage, stages within a trial of a case, cases within a trial, and trials within the family. Its difference is its left value minus its right value. The estimate is the mean of the family differences.
+
+**Pairing.** A slot enters when it has a verdict on both variants, so both sides are averaged over the same slots. A family with no slot that entered drops out. The missing share is the claim's expected slots that did not enter, divided by all its expected slots.
+
+**The interval.** Let G be the number of groups, N the number of families, and for each group n its families and S the sum of their differences. Then
+
+- estimate = (sum of S) / N
+- variance = G / (G - 1) x (sum over groups of (S - estimate x n)^2) / N^2
+- effective groups = N^2 / (sum of n^2), which is G when the groups are the same size and falls when one dominates
+- interval = estimate -/+ t(0.975, effective groups - 1) x sqrt(variance)
+
+The degrees of freedom are fractional in general. `studentTQuantile` inverts Student's t distribution, written through the regularized incomplete beta function, by bisection. It matches published values to 1e-12 at 0.5, 1, 1.5, 2, 2.5, 3, 4, 4.8, 5, 7, 10, 30 and 100 degrees of freedom. The interval assumes the groups are independent. With fewer than two groups there is no interval.
+
+**Settings.** A claim has `improve_by` and `regress_by`, shares from 0 to 1, both 0 by default. "Better" means the lower bound is above `improve_by`. "Worse" means the upper bound is below minus `regress_by`. Anything else is "cannot tell". Two identical variants give an interval of exactly 0 to 0, which is never below minus `regress_by`, so they are never "worse", whatever `improve_by` is.
+
+**The rules, first that applies wins.**
+
+1. **Interim.** The plan has trials left to run or retry, or a finished trial with a slot not graded. The report shows the estimate and interval so far, and never says better or worse. A trial that used all its attempts counts as finished, and its slots are missing.
+2. **Incomplete.** More than 10% of the claim's expected slots are missing: "cannot tell: incomplete". Exactly 10% is allowed.
+3. **Too few cases.** Fewer than 5 effective groups: "cannot tell: too few cases".
+4. **Too many unknown verdicts.** Every verdict on both sides is unknown, or the result is "better" or "worse" and no longer holds when recomputed with every unknown counted against it. Against "better", an unknown is a no on the left and a yes on the right. Against "worse", it is a yes on the left and a no on the right.
+5. **Better, worse or cannot tell**, from the interval and the settings.
+6. **Weak.** From 5 up to and including 8 effective groups, a result of step 5 is marked "weak". The results of steps 1 to 4 carry no mark. `report` does not exit 3 on a weak "worse", and `gate` in PR8 will treat weak as "cannot tell".
+
+The group-size rules and the missing share compare whole numbers, such as N^2 against 5 x (sum of n^2), so a boundary such as exactly 5 effective groups or exactly 10% missing is never moved by rounding.
+
+**Looks.** A finished plan gives one final result per comparison, and adding cases or checks makes a new plan. Each claim shows how many final results its comparison has: the stored `decision` records with the same check and the same left and right variants, across all plans. A final result counts whatever it says, "cannot tell" included. The 95% level holds for one planned look only. Version 1 shows the count and does not correct for it.
+
+### Coverage
+
+`src/coverage.test.ts` simulates runs with no real difference and counts how often the interval contains zero. Each row is 1,500 seeded runs. Equal groups hold 3 families each. A smooth difference is a normal group effect plus a normal family draw. A near-binary difference is the difference of two passes at the same chance, drawn from 0.6 to 0.98 per group, so it is -1, 0 or 1. In the unequal layouts every family in a group shares one difference, the hardest case for the interval. The test fails below 91%, a floor that catches a broken implementation and is not proof of 95% on real projects. Measured on 28 November 2026:
+
+| Groups                                 | Smooth | Near-binary |
+| -------------------------------------- | ------ | ----------- |
+| 8 equal                                | 95.0%  | 93.2%       |
+| 15 equal                               | 94.1%  | 95.4%       |
+| 40 equal                               | 95.5%  | 93.1%       |
+| 4,2,2,1,1,1,1,1, shared within a group | 92.9%  | 98.3%       |
+| 8,1,1,1,1,1,1,1, shared within a group | 96.5%  | 99.6%       |
+
+The shared near-binary rows are high because many runs draw 0 in every group, which gives a zero-width interval at 0. With sizes 20,1,1,1,1,1,1,1 there are 27^2 / 407 = 1.8 effective groups, and all 1,500 runs give "too few cases", as the test checks.
 
 ## What the runner does not do
 
@@ -100,5 +156,7 @@ Keys are hashes, so inserts land all over the index. Writing 100,000 verdicts in
 With a no-op run command, molabel adds 7.0 ms per trial on the development machine, the median of 10 runs of 50 trials at concurrency 1 (37.5 ms per trial in all, 30.5 ms of it starting the command). About 1.4 ms is making and removing the trial folder, 2.0 ms is the commit with its flushed content file, and the rest is startup and storing the cases, spread over the trials. `npm run perf:run` repeats the measurement.
 
 `molabel report` over 10,000 verdicts (1,000 cases, 2 variants, 5 checks) took a median of 159 ms of 10 runs on the development machine, where `molabel --version` took 49 ms. Measured in one process, building the report takes about 84 ms, of which 27 ms is reading and parsing the 10,000 verdict rows and 7 ms the 2,000 trials. Loading the modules takes 14 ms and the config 11 ms. `npm run perf:report` repeats the measurement. The probe is new in PR3, and later PRs are held to it.
+
+From PR4 the probe's store also holds the saved plan, a run record and one claim, so each timed report decides that claim over 1,000 paired slots, after a first report has stored its final result. It took a median of 176 ms of 10 runs, with `molabel --version` at 51 ms. The same store without the claim took 160 ms, so deciding one claim adds about 16 ms. PR3's figure of 159 ms is the reference, and 176 ms is 1.11 times it.
 
 - **On Windows it cannot guarantee that every descendant process is ended.** Windows has no process groups, so molabel finds the tree by parent process id with a PowerShell helper, which has 5 seconds to finish. If the helper is missing, fails or runs out of time, molabel ends the command itself and stops waiting 7 seconds after the cut, and descendants may be left running. A process whose parent chain was broken before the helper looked is not found.

@@ -1,7 +1,9 @@
 // Perf probe for the report: `molabel report` over 10,000 verdicts, the median of 10 runs.
 // The store holds 1,000 cases, 2 variants and 5 code checks, so 2,000 trials and 10,000
-// verdicts. The trials are written straight into the store and graded once, then the report
-// is timed. As a reference it times `molabel --version`, which is only startup.
+// verdicts. The trials are written straight into the store with the saved plan and a run
+// record, and graded once, so the plan is finished and the report decides one claim over
+// 1,000 paired slots. The first report stores that final result; the median is of reports
+// that only read. As a reference it times `molabel --version`, which is only startup.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../dist/config.js";
 import { grade } from "../dist/grade.js";
+import { makePlan } from "../dist/plan.js";
 import { evaluationHash, hashText, keyOf } from "../dist/records.js";
 import { Store } from "../dist/store.js";
 
@@ -59,6 +62,12 @@ try {
       "x = 2",
       "",
       ...checks,
+      "",
+      "[claims.a-wins]",
+      'text = "a passes check1 more often than b"',
+      'measure = "check1"',
+      'left = "a"',
+      'right = "b"',
     ].join("\n"),
   );
   writeFileSync(
@@ -72,7 +81,12 @@ try {
   const evaluation = evaluationHash(config.evaluation);
   const store = new Store(join(project, ".molabel"));
   const contents = [];
-  const records = [...config.cases.map((entry) => entry.record)];
+  const plan = makePlan(config, [], { heldOut: false });
+  const records = [
+    ...config.cases.map((entry) => entry.record),
+    plan.record,
+    { v: 1, kind: "run", plan: plan.key, evaluation, claimsFile: config.claimsFile },
+  ];
   for (const variant of config.variants) {
     records.push(variant.record);
     for (const [index, entry] of config.cases.entries()) {
@@ -109,6 +123,22 @@ try {
     );
   }
 
+  // Stores the final result, so the timed reports below only read.
+  await timed(["report"], project);
+  const decided = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [BIN, "report", "--json"], { cwd: project });
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.once("error", reject);
+    child.once("close", () => resolve(JSON.parse(stdout).claims.list[0].decision));
+  });
+  if (decided.state !== "decided" || decided.result === "interim" || decided.paired !== CASES) {
+    throw new Error(
+      `expected a final decision over ${CASES} slots, got ${JSON.stringify(decided)}`,
+    );
+  }
   const report = [];
   const version = [];
   for (let run = 0; run < RUNS; run += 1) {

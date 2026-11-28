@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { EXIT_OK, EXIT_REGRESSION, runCli } from "./cli.ts";
 import { takeRunLock } from "./lock.ts";
 import { CASES_TEXT, withProject } from "./project.test-data.ts";
-import type { VerdictValue } from "./records.ts";
-import { type Report, rates } from "./report.ts";
+import { type EvaluationSettings, evaluationHash, type VerdictValue } from "./records.ts";
+import { evaluationDifference, type Report, rates } from "./report.ts";
 
 test("the three rates and the unknown share of a fixed set of verdicts", () => {
   const values: VerdictValue[] = [
@@ -294,4 +294,40 @@ test("a plan no run has saved gives no decision", async () => {
       /sloppy-holds-up: no decision: no run has saved this plan\. molabel run --go saves it\./,
     );
   });
+});
+
+test("two variants whose trials ran under different evaluation settings are refused", () => {
+  const base: EvaluationSettings = {
+    run: ["node", "{project}/agent.mjs"],
+    stages: ["answer"],
+    cases: [],
+    checks: [],
+  };
+  const other: EvaluationSettings = { ...base, run: ["node", "{project}/agent2.mjs"] };
+  const staged: EvaluationSettings = { ...base, stages: ["answer", "usage"] };
+  const settings = new Map(
+    [base, other, staged].map((entry) => [evaluationHash(entry), entry] as const),
+  );
+  const side = (variant: string, ...evaluations: EvaluationSettings[]) => ({
+    variant,
+    evaluations: new Set(evaluations.map((entry) => evaluationHash(entry))),
+  });
+  const lookup = (hash: string) => settings.get(hash);
+  assert.equal(evaluationDifference(side("a", base), side("b", base), lookup), null);
+  assert.equal(
+    evaluationDifference(side("a", base), side("b", other), lookup),
+    'a and b ran under different evaluation settings: run command ["node","{project}/agent.mjs"] against ["node","{project}/agent2.mjs"]',
+  );
+  assert.equal(
+    evaluationDifference(side("a", base), side("b", staged), lookup),
+    'a and b ran under different evaluation settings: stages ["answer"] against ["answer","usage"]',
+  );
+  assert.match(
+    evaluationDifference(side("a", base), side("b", other), () => undefined) ?? "",
+    /^a and b ran under different evaluation settings: evaluation settings [0-9a-f]{12} and [0-9a-f]{12}$/,
+  );
+  assert.equal(
+    evaluationDifference(side("a", base, other), side("b", base), lookup),
+    "the trials of a ran under 2 different evaluation settings",
+  );
 });

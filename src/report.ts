@@ -6,7 +6,6 @@ import {
   type EvaluationSettings,
   evaluationHash,
   type Hash,
-  keyOf,
   type PlanSlot,
   RECORD_VERSION,
   RUNNER_PROTOCOL,
@@ -153,7 +152,7 @@ function sideCounts(value: VerdictValue): SideCounts {
 export function evaluationDifference(
   left: { readonly variant: string; readonly evaluations: ReadonlySet<Hash> },
   right: { readonly variant: string; readonly evaluations: ReadonlySet<Hash> },
-  settingsOf: ReadonlyMap<Hash, EvaluationSettings>,
+  settingsOf: (hash: Hash) => EvaluationSettings | undefined,
 ): string | null {
   for (const side of [left, right]) {
     if (side.evaluations.size > 1) {
@@ -165,8 +164,8 @@ export function evaluationDifference(
   if (leftHash === undefined || rightHash === undefined || leftHash === rightHash) {
     return null;
   }
-  const a = settingsOf.get(leftHash);
-  const b = settingsOf.get(rightHash);
+  const a = settingsOf(leftHash);
+  const b = settingsOf(rightHash);
   const which =
     a === undefined || b === undefined
       ? `evaluation settings ${leftHash.slice(0, 12)} and ${rightHash.slice(0, 12)}`
@@ -242,14 +241,12 @@ export function makeReport(
   }));
   const unfinished = { trials: plan.trials.toRun + plan.trials.toRetry, ungraded };
 
-  const settingsOf = new Map(
-    (store?.list("plan") ?? []).map((entry) => [
-      evaluationHash(entry.record.evaluation),
-      entry.record.evaluation,
-    ]),
-  );
-  const stored = store?.list("decision") ?? [];
+  const settingsOf = (hash: Hash): EvaluationSettings | undefined =>
+    store?.list("plan").find((entry) => evaluationHash(entry.record.evaluation) === hash)?.record
+      .evaluation;
+  const stored = (store?.list("decision") ?? []).map((entry) => entry.record);
   const toRecord: DecisionRecord[] = [];
+  const known = (): DecisionRecord[] => [...stored, ...toRecord];
   const variantsByName = new Map(config.variants.map((variant) => [variant.name, variant]));
   const claimDecision = (claim: Config["claims"][number]): ClaimDecision => {
     if (saved === undefined) {
@@ -319,18 +316,11 @@ export function makeReport(
         low: decision.interval?.low ?? null,
         high: decision.interval?.high ?? null,
       };
-      const key = keyOf(record);
-      if (
-        ![...stored, ...toRecord.map((entry) => ({ key: keyOf(entry) }))].some(
-          (entry) => entry.key === key,
-        )
-      ) {
+      if (!known().some((entry) => entry.plan === saved.key && comparison(entry))) {
         toRecord.push(record);
       }
     }
-    const finals =
-      stored.filter((entry) => comparison(entry.record)).length +
-      toRecord.filter(comparison).length;
+    const finals = known().filter(comparison).length;
     return { state: "decided", finals, ...decision };
   };
 

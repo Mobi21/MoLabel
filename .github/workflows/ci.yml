@@ -28,3 +28,4 @@ jobs:
       - run: npm run check:kill
       - run: npm run check:resume
       - run: npm run check:report
+      - run: npm run check:decision
