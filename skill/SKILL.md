@@ -1,0 +1,88 @@
+---
+name: molabel
+description: Use MoLabel to find out whether a change to an agent project made it better. Use it when asked whether a change to a prompt, an agent, a model or its settings helped or hurt, when asked to set up evals for an agent project, or when a change should be gated on quality in CI.
+---
+
+# MoLabel
+
+MoLabel runs a project's cases on two or more variants, grades the outputs with code checks or AI judges, and decides each claim: better, worse, or cannot tell. It needs no person. It tells you what to do next; follow it.
+
+## 1. Set up
+
+If the project has no `molabel.toml`, run `molabel init`. It writes a starter `molabel.toml`, and a `cases.jsonl` with two examples when it finds no cases file. It never overwrites a file.
+
+Then finish the config by reading the project:
+
+- Lines marked `# FILL IN:` hold a placeholder. Replace each value, and the placeholder key itself where it says so (a variant's `setting = ...` becomes the real setting, such as `model = "small"`).
+- Lines marked `# GUESS:` are init's guesses. Check each one against the project.
+- `run` must start the system on one case, with no shell. It gets `MOLABEL_INPUT` (a file holding the input) and `MOLABEL_OUTPUT` (a folder), and must write one file per stage there, named after the stage. `MOLABEL_SETTINGS` holds the variant's settings as JSON. If the project's entry point does not work this way, write a small wrapper script and point `run` at it.
+- Cases are JSON Lines: `id`, `input`, and `key` for the right answer. Write real cases from the project's own examples or tests. Give related cases the same `family`, and families that are not independent the same `group`. Use at least 5 groups, or every claim will say "too few cases".
+- Keep one claim per question you were asked. `left` is the variant you expect to be better.
+
+## 2. Loop on status
+
+Run `molabel status --json` and read `blockers`. If `final` is true, stop and go to step 4. Otherwise run the first blocker's `next` command exactly as given (it is an argument list), then run `molabel status --json` again. Repeat.
+
+If the same blocker comes back right after you ran its command, stop and read its `message`: something outside MoLabel needs fixing, such as a run command that fails. `molabel run` and `molabel report` show more detail.
+
+## 3. Blockers that need an edit
+
+When `next` is null, the fix is an edit, not a command:
+
+- `no-config`: run `molabel init`.
+- `config-error`: the message names the line in `molabel.toml`. Fix that line. A placeholder from init shows up here until you replace it.
+- `no-checks`: add a `[checks.<name>]` table with `stage`, `type` (`equals`, `contains`, `json` or `command`) and `key = true` or a `value`.
+- `no-claims`: add a `[claims.<name>]` table with `text`, `measure` (a check name), `left` and `right` (variant names).
+- `judge-no-known`: the judged check needs `known = "file.jsonl"`: items of `{"output": "...", "answer": "yes"}` or `"no"`, at least 5 of each answer by default, written to match what the check asks. Make them honest, including hard items.
+- `judge-failed`: the judge did not get enough known-answer items right. Change its route, model or question in `molabel.toml`. Do not edit the items to make it pass.
+
+`route-not-ready` gives `molabel doctor --fresh` as its command. If it stays not ready, the CLI behind the route is missing or logged out, and the person must fix that. Say so.
+
+## 4. Read the result
+
+`molabel report` prints each claim's result. Each claim is one of:
+
+- **better**: the left variant is better, and the whole 95% interval is above `improve_by`.
+- **worse**: the left variant is worse, and the whole interval is below minus `regress_by`.
+- **cannot tell**: no answer, for the reason given. "the interval includes no difference" means the data does not show a difference either way. "incomplete" means more than 10% of the results are missing. "too few cases" means fewer than 5 effective groups. "too many unknown verdicts" means the answer depends on checks that could not be made. "the judge is not checked" means the judge has not passed `molabel calibrate`.
+- **weak**: a better or worse with only 5 to 8 effective groups. Report it as weak.
+- **interim**: trials or grading are not finished. It is not an answer.
+
+The report also counts final results for the same comparison. Each one after the first is another look, and MoLabel does not correct for repeated looks. If the count is above 1, say so beside the result.
+
+Report what the tool says, in its words. Never report "better" or "worse" when it says cannot tell, weak or interim: say "cannot tell" and give the reason, and say what would settle it, such as more cases.
+
+## 5. Did my change help?
+
+In a git repository, `molabel compare main` (or any ref) runs the cases on the working tree and on that ref, grades both, and says for each check whether the working tree is better, worse or cannot tell. It needs `run`, `cases`, `stages` and a check, and no variants.
+
+In CI, `molabel gate` fails when a claim's final result is worse. `molabel gate --strict` also fails when the evaluation did not complete.
+
+## Rules
+
+- Never edit or delete `.molabel/`. It is the store, and it is append-only.
+- Never lower `improve_by` or `regress_by`, change a claim, drop cases, or swap `left` and `right` to get a different answer.
+- Never weaken a known-answer file, or remove items a judge gets wrong, to make a judge pass.
+- Never pass a key to the run command, and never put an API key in `molabel.toml`; routes name an environment variable with `key_env`.
+- Say plainly when the answer is "cannot tell".
+
+## Exit codes
+
+| Code | Meaning                                                                                   |
+| ---- | ----------------------------------------------------------------------------------------- |
+| 0    | done                                                                                      |
+| 1    | some trials failed, were discarded, or a judge failed its check; the same command retries |
+| 3    | a claim's final result is worse (`report`, `gate`, `compare`)                             |
+| 4    | a judge hit a usage limit; the same command resumes later                                 |
+| 5    | `status`: something blocks a final decision                                               |
+| 6    | `gate --strict`: a claim's evaluation did not complete                                    |
+| 64   | wrong arguments, or `init` found a config already                                         |
+| 75   | another molabel is running in this project                                                |
+| 78   | `molabel.toml` has an error                                                               |
+| 130  | stopped by Ctrl+C; the same command resumes                                               |
+
+## Commands
+
+- `molabel init`, `molabel status --json`, `molabel report`
+- `molabel doctor`, `molabel calibrate`, `molabel run --go`, `molabel grade`
+- `molabel compare <ref>`, `molabel gate`, `molabel export`

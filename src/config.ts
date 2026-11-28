@@ -22,6 +22,34 @@ import { LineError, parseToml, type TomlTable, type TomlValue } from "./toml.ts"
 
 export const CONFIG_FILE = "molabel.toml";
 
+/** `molabel init` starts every value it could not guess with this, so the config cannot run. */
+export const PLACEHOLDER = "TODO(molabel)";
+
+/** The first text value, alone or in a list, that is still an init placeholder. */
+function findPlaceholder(value: TomlValue, path: string): { path: string; text: string } | null {
+  if (typeof value === "string") {
+    return value.startsWith(PLACEHOLDER) ? { path, text: value } : null;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findPlaceholder(item as TomlValue, path);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const [key, item] of Object.entries(value as TomlTable)) {
+      const found = findPlaceholder(item, path === "" ? key : `${path}.${key}`);
+      if (found !== null) {
+        return found;
+      }
+    }
+  }
+  return null;
+}
+
 /** The store's folder inside the project. It is never part of a tree hash. */
 export const STORE_FOLDER = ".molabel";
 
@@ -320,6 +348,13 @@ export function loadConfig(project: string): Config {
     (path: string) =>
     (detail: string): never =>
       fail(path, detail);
+  const placeholder = findPlaceholder(root, "");
+  if (placeholder !== null) {
+    fail(
+      placeholder.path,
+      `${placeholder.path} still holds a placeholder from molabel init: ${placeholder.text.slice(PLACEHOLDER.length).replace(/^[:\s]+/, "")}`,
+    );
+  }
   for (const key of Object.keys(root)) {
     if (!TOP_LEVEL_KEYS.has(key)) {
       fail(key, `unknown setting ${key}`);

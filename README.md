@@ -4,32 +4,96 @@
 
 MoLabel tells you whether a change to your agent system made it better, and how sure that answer is.
 
-This repository was restarted from zero on 28 November 2026. It can run a project's cases, grade the stored outputs with code checks, print each variant's pass rate, and say for each claim whether one variant is better, worse, or whether it cannot tell yet. `molabel compare main` runs the same cases on your working tree and on another git ref and tells you whether your change made things better. `molabel doctor` finds the models you can use on this machine. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
+It runs your project's cases on two or more variants, grades each output with code checks or AI judges, and decides each claim you make about them: better, worse, or cannot tell, with the reason. `molabel compare main` does the same for your working tree against a git ref. No step needs a person. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how each step works is in [docs/DESIGN.md](docs/DESIGN.md). An agent can follow [skill/SKILL.md](skill/SKILL.md) to use it.
 
-## Run
+## Install
 
-In a project folder with a `molabel.toml`:
+MoLabel is not on npm yet. It needs Node 24 or later. From a checkout of this repository:
 
 ```
-molabel run              print the plan: what is stored and what is left to run
-molabel run --go         run what is left; the same command resumes after a stop
-molabel run --held-out   include held-out cases
-molabel run --json       the same facts as JSON
-molabel grade            answer the checks the stored trials are missing; runs no trial
-molabel report           each claim's decision, then pass rates and measurement means
+npm ci
+npm run build
+npm install --global .
+molabel --version
+```
+
+## Quickstart
+
+In your project's folder:
+
+```
+molabel init
+```
+
+`init` writes a starter `molabel.toml` from what it finds, and a `cases.jsonl` with two examples if it finds no cases file. It asks nothing and never overwrites a file. Open `molabel.toml`: replace each value on a line marked `FILL IN`, check each line marked `GUESS`, and put your real cases in the cases file. The comments say what each setting does.
+
+Then run:
+
+```
+molabel status
+```
+
+It lists what stands between you and a final decision, each with the command to run next. Run that command, then `molabel status` again, until it says nothing blocks. Usually that is `molabel run --go`, which runs every case on every variant, then `molabel grade`, which checks the outputs. Then:
+
+```
+molabel report
+```
+
+prints each claim's result. To see it work first, run `molabel run --go`, `molabel grade` and `molabel report` in `fixtures/toy-agent`, a small example project.
+
+## Commands
+
+```
+molabel init               write a starter molabel.toml (and cases.jsonl if none); never overwrites
+molabel init --json        the same facts as JSON
+molabel status             what blocks a final decision, and the command to run next for each
+molabel status --json      the same as a list an agent can follow
+molabel run                print the plan: what is stored and what is left to run
+molabel run --go           run what is left; the same command resumes after a stop
+molabel run --held-out     include held-out cases
+molabel run --json         the same facts as JSON
+molabel grade              answer the checks the stored trials are missing; runs no trial
+molabel grade --json       the same facts as JSON
+molabel report             each claim's decision, then pass rates and measurement means
 molabel report --held-out  include held-out cases
-molabel compare main     run the cases on the working tree and on main, grade both, decide each check
-molabel clean            remove the git worktrees compare keeps
-molabel status           what blocks a final decision, and the command to run next for each
-molabel status --json    the same as a list an agent can follow
-molabel gate             exit 3 when a claim's final result is worse; for CI
-molabel gate --strict    also exit 6 when the evaluation did not complete
-molabel export           every stored record as JSON Lines (--out <file> to write a file)
+molabel report --json      the same facts as JSON
+molabel compare main       run the cases on the working tree and on a git ref, grade both, decide each check
+molabel compare main --variant <name>  both sides with that variant's settings; also --held-out, --json
+molabel clean              remove the git worktrees compare keeps
+molabel gate               exit 3 when a claim's final result is worse; for CI
+molabel gate --strict      also exit 6 when the evaluation did not complete; --json for JSON
+molabel export             every stored record as JSON Lines; --out <file> writes a file
 molabel export --markdown  the report as Markdown for a pull request
-molabel calibrate        check each AI judge on known-answer items before its verdicts count
-molabel doctor           find the model routes on this machine and test each one
-molabel doctor --fresh   test them again instead of showing the cached result
+molabel calibrate          check each AI judge on known-answer items before its verdicts count
+molabel calibrate --json   the same facts as JSON
+molabel doctor             find the model routes on this machine and test each one
+molabel doctor --fresh     test them again instead of showing the cached result; --json for JSON
+molabel --version          the version
+molabel --help             this list
 ```
+
+## Exit codes
+
+| Code | Meaning                                                                                                                                                                  |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0    | done; for `status`, nothing blocks                                                                                                                                       |
+| 1    | some trials failed or were discarded, a worktree could not be set up, a judge failed its check, or `doctor` found no ready route; running the same command again retries |
+| 3    | a claim's final result is worse, not weak (`report`, `gate`, `compare`)                                                                                                  |
+| 4    | a judge's route hit a usage limit; what was graded is kept and the same command resumes                                                                                  |
+| 5    | `status`: something blocks a final decision                                                                                                                              |
+| 6    | `gate --strict`: a claim's evaluation did not complete                                                                                                                   |
+| 64   | wrong arguments, a git error, or `init` found a file it would overwrite                                                                                                  |
+| 75   | another `molabel run --go` or `grade` holds this project                                                                                                                 |
+| 78   | `molabel.toml` has an error; the message names the line                                                                                                                  |
+| 130  | stopped by Ctrl+C; the same command resumes                                                                                                                              |
+
+## Cases and the run command
+
+A case is one line of the cases file, as JSON: `id` and `input`, and optionally `key` (the right answer, which the run command never sees), `family` (related cases share one) and `group` (families that are not independent share one). `heldOut: true` keeps a case out of every run unless `--held-out` is given.
+
+`run` is the command that runs your system on one case, as a list, started without a shell. Each trial runs it in a fresh empty folder, with `{project}` in the command replaced by your project's folder. It gets `MOLABEL_INPUT`, a file holding the case's input; `MOLABEL_OUTPUT`, a folder to write one file per stage into, named after the stage; `MOLABEL_SETTINGS`, the variant's settings as JSON; and `MOLABEL_CASE` and `MOLABEL_TRIAL`. A trial that exits 0 with every stage is complete. One that crashes or times out is failed and is retried up to 3 attempts in all. Other settings: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4) and `held_out`, a list of case ids.
+
+Each `[variants.<name>]` table holds the settings that variant changes, which reach the run command as `MOLABEL_SETTINGS`. `run`, `grade` and `report` need at least one variant, and a claim compares two.
 
 ## Did my change help?
 
@@ -70,14 +134,12 @@ For each claim the report says one of these, with left minus right in points of 
 
 - **better**: the whole interval is above `improve_by` (default 0).
 - **worse**: the whole interval is below minus `regress_by` (default 0). `molabel report` then exits with code 3.
-- **cannot tell**, with the reason beside it: the interval spans both, more than 10% of the planned results are missing ("incomplete"), there are fewer than 5 effective groups of cases ("too few cases"), or the answer depends on the verdicts that are unknown ("too many unknown verdicts").
+- **cannot tell**, with the reason beside it: the interval spans both ("the interval includes no difference"), more than 10% of the planned results are missing ("incomplete"), there are fewer than 5 effective groups of cases ("too few cases"), the answer depends on the verdicts that are unknown ("too many unknown verdicts"), or the check's judge has not passed its check ("the judge is not checked").
 - **interim**: trials or grading are not finished, so it does not say better or worse yet.
 
 A result from 5 to 8 effective groups is marked "weak" and does not set exit code 3. The 95% level holds for one planned look only, so each claim shows how many final results its comparison has had. Cases that are related should share a `family`, and families that are not independent should share a `group`: the interval treats groups as independent. The exact rule and its measured coverage are in [docs/DESIGN.md](docs/DESIGN.md#the-decision).
 
 The run command can report numbers, such as cost, in a stage named by `measurements = "<stage>"`, as a JSON object. The report shows the numbers from the stage named now. MoLabel also records each trial's time as `molabel.wall_s`.
-
-`fixtures/toy-agent` is a small example project.
 
 What the runner does not do:
 
@@ -89,7 +151,7 @@ What the runner does not do:
 
 `molabel status` lists what stands between your project and a final decision, in order, each with the exact command that fixes it: check a route with `molabel doctor`, check a judge with `molabel calibrate`, run trials with `molabel run --go`, grade with `molabel grade`. Some fixes are edits to `molabel.toml`, and it says so. When nothing blocks, it prints each claim's final result. It only reads, asks no model, and exits 5 while something blocks. Run what it says until it says nothing blocks; an agent can do the same with `status --json`, whose shape is in [docs/DESIGN.md](docs/DESIGN.md#status-gate-and-export).
 
-In CI, `molabel gate` fails with exit code 3 when a claim's final result is worse. Weak, unfinished and "cannot tell" results pass, and it prints each one with its reason. `molabel gate --strict` also fails, with code 6, when the evaluation did not complete for a claim: trials or grading unfinished, too many results missing, or a judge not checked.
+In CI, `molabel gate` fails with exit code 3 when a claim's final result is worse. Weak, unfinished and "cannot tell" results pass, and it prints each one with its reason. `molabel gate --strict` also fails, with code 6, when the evaluation did not complete for a claim: no saved plan, trials or grading unfinished, too many results missing, a judge not checked, or a weak "worse". A final "cannot tell" for any other reason passes it. `gate` stores nothing, while `report` stores the first final result it reaches, so a gate in CI never counts as a look.
 
 ## AI judges
 
@@ -116,7 +178,7 @@ The output is shown to the judge as data between marked lines, with instructions
 
 `molabel doctor` looks for the model access already on your machine: the OpenCode, Claude and Codex CLIs you are logged in to, Ollama on its usual port, and any route your `molabel.toml` names. It asks each one a one-line question with a 20 second limit and prints a row per route: ready, not installed, not logged in, or error, with the version, the login, the usage limit where the route reports one, how long the question took, and which route it suggests as a judge and which as a fallback. A second `doctor` shows the saved result and when it was checked; `--fresh` checks again. `--json` prints the same facts. Each fresh check costs one small question per ready route.
 
-MoLabel starts your own installed CLI and never reads its login files. It never prints a key. Name routes in `molabel.toml`; judges will use them in a later version:
+MoLabel starts your own installed CLI and never reads its login files. It never prints a key. Name routes in `molabel.toml`, and point a judged check at one with `route`:
 
 ```toml
 [routes.judge]
@@ -157,9 +219,11 @@ npm run check:compare
 npm run check:doctor
 npm run check:judge
 npm run check:status
+npm run check:init
 npm run perf:report
 npm run perf:worktree
 npm run perf:doctor
 npm run perf:grade
 npm run perf:status
+npm run perf:init
 ```
