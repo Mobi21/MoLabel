@@ -1,6 +1,6 @@
 # Design
 
-This file describes what MoLabel stores, how a run works, how code checks grade it, and how a report decides each claim, with the measured coverage of its interval.
+This file describes what MoLabel stores, how a run works, how code checks and judges grade it, how a report decides each claim, with the measured coverage of its interval, and how routes, `doctor`, `status`, `gate`, `export` and `init` work.
 
 ## The store
 
@@ -43,7 +43,7 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 - **An output** with a `parent` and a `locator` is a part of another output, such as one step of a long answer.
 - **A trial** has a status of `complete`, `partial` or `failed`, a list of named stages, and `evaluation`, the hash of the settings that both variants in a comparison must share. The same variant, case and number under other evaluation settings is a different trial. A retry of a failed trial has the next `attempt` number, and the failed attempt stays stored.
 - **A verdict** covers one or more outputs, in the order they were shown. Its value is `yes`, `no`, `unknown` with a reason, a score, or a pick. Its key leaves the value out, so one grader gives one answer per check, outputs and context.
-- **A grader's identity** is everything that could change its answers. For a code check it is the check's stage and test, its timeout, and `CODE_CHECKS_VERSION`, the version of how molabel compares text, reads JSON and the key, and reads a command's answer. For a model judge it will be the route, the model, the prompt and the batch size.
+- **A grader's identity** is everything that could change its answers. For a code check it is the check's stage and test, its timeout, and `CODE_CHECKS_VERSION`, the version of how molabel compares text, reads JSON and the key, and reads a command's answer. For a judge it is the route, the model, the prompt, the question and the batch size, as "Judges" below says.
 - **A claim** records `claimsFile`, the hash of the claims it came from. Claims live in `molabel.toml`, so the hash is of the claims as read, not of the file's text: a comment or the order of the tables does not change it.
 - **A run record** is stored each time `run --go` starts, before any trial. It names the plan, the trial evaluation hash and the claims hash. The earliest run record under an evaluation hash fixes the claims that results under it are read against. It was added after the first version of the store. Records written before it still load, and a test checks that.
 - **A plan** holds the evaluation settings, the variants and every expected comparison slot: family, case, trial number, stage and check. A slot names its case by the case record's key, not its id. With no checks, each slot has `check: null`, one per stage, exactly as before checks existed, so a plan saved then keeps its key. With checks, there is one slot per check, on that check's stage, carrying the check's key. A stage no check looks at has no slot. The plan was added after the first version of the store. Records written before it still load, and its kind keeps `v` at 1 because no earlier shape changed.
@@ -75,7 +75,7 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 - **"Unknown" is never "no".** A check that cannot run gives unknown with a reason: the trial did not write the stage, the case has no key, the key is not JSON, or the command exited with any code but 0, was killed, timed out, could not start, or exited 0 without writing `yes` or `no`. Node and Python both exit 1 on an uncaught error, which is why no exit code means "no": a crash is unknown. `CODE_CHECKS_VERSION` 2 made this change, so verdicts stored under the exit-code reading of version 1 no longer count.
 - **Which trials are graded.** For each variant, case and repeat in the config, the latest attempt that is complete or partial under the current evaluation hash. There is at most one, since such an attempt is never retried. Held-out cases are graded when they have trials.
 - **A verdict's key** is the check, the stage's output, the key's hash as context when the check reads the key, and the grader. A code check's answer depends on nothing else, so trials with the same output and key share one verdict. A trial that did not write the stage gets its own verdict, with the trial's key as context. Adding a check grades only that check. Rewording a check, or changing its timeout, makes a new check and a new grader, so only that check is graded again. A timed-out check stays "unknown" until its settings change. A check command's identity is its argument list, not the files it runs, so editing a check script does not regrade. From PR5 such an edit changes the working tree's hash, so the trials run again, but they write the same outputs, and a verdict is named by its output, so the stored verdicts answer them. Rename the check or change its command to regrade.
-- **Grading is a command of its own**, not part of `run --go`. A changed check is answered by `grade` alone, which visibly runs no trial. `run --go` keeps one job, running trials. And the judges PR7 adds cost money and hit usage limits, so they are better as a step a person starts.
+- **Grading is a command of its own**, not part of `run --go`. A changed check is answered by `grade` alone, which visibly runs no trial. `run --go` keeps one job, running trials. And judges cost money and hit usage limits, so they are better as a step of their own.
 
 ## Plans and runs
 
@@ -106,7 +106,7 @@ This is the rule, in the order it is applied. `src/stats.ts` holds it as pure fu
 
 **Comparable runs.** The decision is refused when the two variants' paired trials ran under different trial evaluation hashes, or one variant's under more than one. The message names the difference, the run command, the stages or the runner protocol, read from the saved plans' evaluation settings. A variant declares its settings, so these are what it must not change. The report pairs only trials run under the plan's own evaluation hash, so through the command line the refusal still cannot happen. `compare` keeps it that way by design: it runs the ref with the working tree's run command and stages, so both sides share one evaluation hash, and it says so when the ref's own `molabel.toml` differs. The refusal stays as a guard on the pairing.
 
-**What is estimated.** A claim names one check. Each slot of the saved plan with that check has a value on each variant: yes is 1, no is 0, unknown is 0.5. A check on parts will give its slot the average over the slot's parts, so parts are never paired one by one. A family's value is an average taken in steps: checks within a stage, stages within a trial of a case, cases within a trial, and trials within the family. Its difference is its left value minus its right value. The estimate is the mean of the family differences.
+**What is estimated.** A claim names one check. Each slot of the saved plan with that check has a value on each variant: yes is 1, no is 0, unknown is 0.5. Checks on parts of an output are not in version 1. A family's value is an average taken in steps: checks within a stage, stages within a trial of a case, cases within a trial, and trials within the family. Its difference is its left value minus its right value. The estimate is the mean of the family differences.
 
 **Pairing.** A slot enters when it has a verdict on both variants, so both sides are averaged over the same slots. A family with no slot that entered drops out. The missing share is the claim's expected slots that did not enter, divided by all its expected slots.
 
@@ -130,7 +130,7 @@ The sums in the estimate, the group sums and the sum of squares use compensated 
 3. **Too few cases.** Fewer than 5 effective groups: "cannot tell: too few cases".
 4. **Too many unknown verdicts.** Every verdict on both sides is unknown, or the result is "better" or "worse" and no longer holds when recomputed with every unknown counted against it. Against "better", an unknown is a no on the left and a yes on the right. Against "worse", it is a yes on the left and a no on the right.
 5. **Better, worse or cannot tell**, from the interval and the settings.
-6. **Weak.** From 5 up to and including 8 effective groups, a result of step 5 is marked "weak". The results of steps 1 to 4 carry no mark. `report` does not exit 3 on a weak "worse", and `gate` in PR8 will treat weak as "cannot tell".
+6. **Weak.** From 5 up to and including 8 effective groups, a result of step 5 is marked "weak". The results of steps 1 to 4 carry no mark. `report` and `gate` do not exit 3 on a weak "worse". `gate --strict` fails on it, with exit code 6.
 
 The group-size rules and the missing share compare whole numbers, such as N^2 against 5 x (sum of n^2), so a boundary such as exactly 5 effective groups or exactly 10% missing is never moved by rounding.
 
@@ -175,7 +175,7 @@ The shared near-binary rows are high because many runs draw 0 in every group, wh
 
 ## Routes and doctor
 
-A route is one way to ask a model a question. Every route has three calls: `detect` (is it installed and usable, with its version and login state where the CLI can say), `ask` (send one prompt, get the reply text and usage, or the kind of failure), and `limits` (the usage limit where the route reports one, otherwise "unknown"). A failed ask is one of `timeout`, `limit`, `logged-out`, `malformed` (output the route cannot read) or `error`. Running and code checks never use a route; PR7's judges will.
+A route is one way to ask a model a question. Every route has three calls: `detect` (is it installed and usable, with its version and login state where the CLI can say), `ask` (send one prompt, get the reply text and usage, or the kind of failure), and `limits` (the usage limit where the route reports one, otherwise "unknown"). A failed ask is one of `timeout`, `limit`, `logged-out`, `malformed` (output the route cannot read) or `error`. Running and code checks never use a route; judged checks do.
 
 | Type           | What it starts                                           | Reply                                                                                  | Login from                                                      |
 | -------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
@@ -193,11 +193,11 @@ Each CLI is started with no shell, in an empty temporary folder so no project fi
 
 **Limits.** None of the three CLIs reports its remaining usage in its output or in a command, so their `limits` is "unknown". `openai-http` gives the `x-ratelimit-remaining-requests` and `-tokens` headers of its last reply when the endpoint sends them. A usage limit hit during an ask is the failure kind `limit`, read from the error text (and from opencode's error type), so PR7 can pause on it.
 
-**`molabel doctor`** checks the routes `molabel.toml` names, then these defaults for any name the project does not use: `opencode` (opencode-go/deepseek-v4.1-flash), `claude` (claude-haiku-5-5), `codex` (its own default model) and `ollama` (http://localhost:11434/v1, which needs a model named before it can answer). It reads only the `routes` tables, so it works in a project whose other settings are unfinished, or with no `molabel.toml` at all. Every route is checked at once: `detect`, then, unless it is missing or logged out, one test question ("Reply with the single word: ready") with a 20 s timeout. A route is ready when that question gets any reply. The suggested judge is the first ready route in that order, so the project's own routes, then OpenCode, which was the fastest and cheapest measured. The fallback is the next ready route of another type, so one outage does not take out both. A fake route is never suggested. Doctor exits 1 when no route is ready.
+**`molabel doctor`** checks the routes `molabel.toml` names, then these defaults for any name the project does not use: `opencode` (opencode-go/deepseek-v4.1-flash), `claude` (claude-haiku-5-5), `codex` (its own default model) and `ollama` (http://localhost:11434/v1, which needs a model named before it can answer). It reads only the `routes` tables, so it works in a project whose other settings are unfinished, or with no `molabel.toml` at all. Every route is checked at once: `detect`, then, unless it is missing or logged out, one test question ("Reply with the single word: ready") with a 20 s timeout. A route is ready when that question gets any reply. The suggested judge is the first ready route in that order, so the project's own routes, then OpenCode, which was the fastest and cheapest measured. The fallback is the next ready route of another type, so one outage does not take out both. A fake route is never suggested. Doctor exits 1 when no route is ready. A fake route answers the test question from its script like any other prompt, so a script for a judge needs a reply that matches it, or doctor reports the route as an error.
 
 The result is cached with the time it was checked, in `doctor.json` in MoLabel's user cache folder (or the file `MOLABEL_DOCTOR_CACHE` names). It is used while the routes, PATH, PATHEXT and which key variables are set stay the same; only whether a key is set goes into that check, never its value. `--fresh` checks again. Doctor names key variables that are set but used by no route, such as `OPENROUTER_API_KEY`, and never prints a value.
 
-**Config for PR7.** A route is a `[routes.<name>]` table with `type` and, by type, `model`, `url` and `key_env` (openai-http), `script` (fake, relative to the project), `command` (a CLI route's program, instead of the one on PATH) and `timeout` (seconds for one ask, default 60). A judge check in PR7 will name a route by its name; what makes a judge (its prompt, batch size and fallback) belongs to the check, not the route, so PR7 adds no route setting.
+**Config.** A route is a `[routes.<name>]` table with `type` and, by type, `model`, `url` and `key_env` (openai-http), `script` (fake, relative to the project), `command` (a CLI route's program, instead of the one on PATH) and `timeout` (seconds for one ask, default 60). A judged check names a route by its name; what makes a judge (its question and batch size) belongs to the check, not the route.
 
 ## Judges
 
@@ -221,7 +221,7 @@ A check with `by = "judge"` is answered by a model through one of the project's 
 
 **People.** `people = "none"` turns off every human step. No check can be answered by a person yet (`by = "person"` is refused until the review page exists), so nothing ever waits for input, with or without the setting.
 
-**Not built.** A fallback route for a judge is not built: a fallback is a different judge with its own identity and its own check, and choosing between two judges' verdicts belongs with the gate in PR8. Checks on parts of an output, listed by a project command, are not built either: they need a part record per output and a slot value averaged over parts in the decision, which is its own change.
+**Not in version 1.** A fallback route for a judge is not built: a fallback is a different judge with its own identity and its own check. Checks on parts of an output, listed by a project command, are not built either: they need a part record per output and a slot value averaged over parts in the decision.
 
 ## Status, gate and export
 
@@ -275,6 +275,14 @@ A check with `by = "judge"` is answered by a model through one of the project's 
 
 **`molabel export`** writes every stored record as JSON Lines, in the order the store wrote them: one object per line with `kind`, `key` and `record`, where `key` is `keyOf(record)`. A record appears once, because the store holds each key once. `export --markdown` writes the report for a pull request: each claim's result as a list, then the text of `molabel report` in a fenced block inside a `<details>` element. It does not store the first final result, so the counts of final results it prints can be one behind `report`. `--out <file>` writes to a file instead of stdout.
 
+## Init
+
+`molabel init` writes a starter `molabel.toml` in the current folder, and a `cases.jsonl` with two example cases when it finds no JSON Lines file. It asks nothing. It refuses, writing nothing and exiting 64, when `molabel.toml` is there, or when it would write `cases.jsonl` and one is there.
+
+It looks, without running anything, for: the language and package manager (`package.json` with its lockfile, `pyproject.toml`, `requirements.txt` or `setup.py` with `uv.lock` or `poetry.lock`, `Cargo.toml`, `go.mod`); an entry file (`main` in `package.json`, else a file named `agent`, `main`, `run`, `app`, `index` or `cli` at the top or in `src/`); a JSON Lines file of cases, preferring a name with "case", "eval", "test", "example", "sample" or "dataset" in it, searched three folders deep, skipping dependency and build folders; and whether the folder is in a git repository.
+
+Every value it guessed carries `# GUESS:` on its line with what to check. A value it cannot guess, such as each variant's setting, or `run` when no entry file is found, is a text starting `TODO(molabel)` with `# FILL IN:` on its line. Loading a config refuses any value that still starts with `TODO(molabel)`, with its line, so `molabel status` reports a `config-error` naming that line instead of running something wrong. The file's comments say what `run` gets and must write, how to declare a code check, a judged check and a claim, and what `people = "none"` does. It prints what it wrote, each marked line, and that `molabel status` comes next; `--json` prints the same as `{wrote, detected, marks, next}`.
+
 ## What the runner does not do
 
 - **It does not sandbox the run command.** Molabel never hands the key to the command, but the command is the project's own code and runs with the user's file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
@@ -300,6 +308,8 @@ A worktree for `compare`, on conversation-analysis (484 files), cloned into a te
 `molabel grade` over 1,000 judged checks on the fake route, at batch size 1 so 1,000 judge calls, took a median of 1,049 ms of 10 runs on the development machine, where `molabel --version` took 68 ms: about 1 ms per check. Each call reads and parses the fake script and each batch is one store commit; how the 1 ms splits between them was not measured. `npm run perf:grade` repeats the measurement. The probe is new in PR7, and later PRs are held to it.
 
 `molabel status` on the report probe's store (10,000 verdicts, 1,000 cases, 2 variants, 5 code checks, one final claim) took a median of 217 ms of 10 runs on the development machine, the same as `molabel report` on that store in the same runs (217 ms), with `molabel --version` at 68 ms. That is expected: status builds the same report and adds only the judge and limit checks. `npm run perf:status` repeats the measurement. The probe is new in PR8, and later PRs are held to it.
+
+`molabel init` on a copy of conversation-analysis (484 tracked files; 98,152 files on disk with `.git` and its data, without `node_modules`) took a median of 106 ms of 10 runs on the development machine, with `molabel --version` at 67 ms. The search stops three folders deep and skips dependency and build folders, which keeps it near startup time. `npm run perf:init [repository]` repeats the measurement. The probe is new in PR9.
 
 ### A look belongs to one grader and one trial evaluation
 
