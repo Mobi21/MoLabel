@@ -4,7 +4,7 @@
 
 MoLabel tells you whether a change to your agent system made it better, and how sure that answer is.
 
-It runs your project's cases on two or more variants, grades each output with code checks or AI judges, and decides each claim you make about them: better, worse, or cannot tell, with the reason. `molabel compare main` does the same for your working tree against a git ref. No step needs a person. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how each step works is in [docs/DESIGN.md](docs/DESIGN.md). An agent can follow [skill/SKILL.md](skill/SKILL.md) to use it.
+It runs your project's cases on two or more variants, grades each output with code checks or AI judges, and decides each claim you make about them: better, worse, or cannot tell, with the reason. `molabel compare main` does the same for your working tree against a git ref. No step needs a person, though a check can be marked for one. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how each step works is in [docs/DESIGN.md](docs/DESIGN.md). An agent can follow [skill/SKILL.md](skill/SKILL.md) to use it.
 
 ## Install
 
@@ -64,6 +64,8 @@ molabel gate               exit 3 when a claim's final result is worse; for CI
 molabel gate --strict      also exit 6 when the evaluation did not complete; --json for JSON
 molabel export             every stored record as JSON Lines; --out <file> writes a file
 molabel export --markdown  the report as Markdown for a pull request
+molabel review             serve the local page where a person answers the person checks
+molabel review --open      also open it in the browser; --reviewer <name>, --seed <n>, --limit <n>
 molabel calibrate          check each AI judge on known-answer items before its verdicts count
 molabel calibrate --json   the same facts as JSON
 molabel doctor             find the model routes on this machine and test each one
@@ -172,7 +174,25 @@ A judge's verdicts count only after it passes the judge check. `molabel calibrat
 
 The output is shown to the judge as data between marked lines, with instructions to ignore anything it asks. A judge that cannot answer gives "unknown", never "no". A changed question, model, route or batch size is a new judge: it needs its own check, and it grades the stored outputs again without rerunning anything. `grade` prints the tokens and cost of its judge calls. If a route hits a usage limit, grading stops, keeps what it graded, exits with code 4, and the same command carries on later.
 
-`people = "none"` turns off every human step. No check can be answered by a person yet, so nothing waits for input.
+`people = "none"` turns off every human step: checks marked for a person are skipped, and nothing waits for input.
+
+## Human review
+
+A check can be answered by a person:
+
+```toml
+[checks.reads-well]
+by = "person"
+stage = "answer"
+question = "Would you send this reply to a customer?"
+answer = "pass_fail"            # or "scale", with min and max from 0 to 9
+```
+
+`molabel review` serves a page on this machine only and prints its address; open it in a browser (`--open` does that for you). It shows one output at a time, blind, in a shuffled order that mixes the variants. Keys: `y` pass, `n` fail, or a digit on a scale; `s` if you cannot say; `u` to go back one and change it; and a note field. It shows how many are left, and stops when you close it, after `--limit <n>` answers, or on Ctrl+C. `--reviewer <name>` names you (default: `MOLABEL_REVIEWER`, then your user name), and `--seed <n>` fixes the order. `molabel status` asks for `molabel review` while a person check has unanswered items.
+
+A person's answers count as they are, with no judge check. A score on a scale counts as (score - min) / (max - min), from 0 to 1, and the report says so. A changed answer is stored as a new revision, and the latest is the one read. Identical outputs from two variants are shown once, and the answer counts for both.
+
+The page never receives a variant's name or id, a route, a trial number or a file path. List words to hide in `mask = ["word", ...]` at the top of `molabel.toml`. An output's content can still give its variant away: MoLabel only makes sure it does not say.
 
 ## Which models can I use?
 
@@ -220,10 +240,12 @@ npm run check:doctor
 npm run check:judge
 npm run check:status
 npm run check:init
+npm run check:review
 npm run perf:report
 npm run perf:worktree
 npm run perf:doctor
 npm run perf:grade
 npm run perf:status
 npm run perf:init
+npm run perf:review
 ```

@@ -5,7 +5,7 @@ description: Use MoLabel to find out whether a change to an agent project made i
 
 # MoLabel
 
-MoLabel runs a project's cases on two or more variants, grades the outputs with code checks or AI judges, and decides each claim: better, worse, or cannot tell. It needs no person. It tells you what to do next; follow it.
+MoLabel runs a project's cases on two or more variants, grades the outputs with code checks or AI judges, and decides each claim: better, worse, or cannot tell. It needs no person unless a check is marked for one. It tells you what to do next; follow it.
 
 ## 1. Set up
 
@@ -35,6 +35,8 @@ When `next` is null, the fix is an edit, not a command:
 - `no-claims`: add a `[claims.<name>]` table with `text`, `measure` (a check name), `left` and `right` (variant names).
 - `judge-no-known`: the judged check needs `known = "file.jsonl"`: items of `{"output": "...", "answer": "yes"}` or `"no"`, at least 5 of each answer by default, written to match what the check asks. Make them honest, including hard items.
 - `judge-failed`: the judge did not get enough known-answer items right. Change its route, model or question in `molabel.toml`. Do not edit the items to make it pass.
+
+`needs-person` gives `molabel review` as its command, but that command is for a person, not for you. Stop the loop, tell the person how many slots need their answer, and ask them to run `molabel review` and answer in the page it opens. Never answer for them, and never post to the review page yourself. To go on without a person, they can set `people = "none"`, which skips person checks.
 
 `route-not-ready` gives `molabel doctor --fresh` as its command. If it stays not ready, the CLI behind the route is missing or logged out, and the person must fix that. Say so.
 
