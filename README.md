@@ -18,5 +18,5 @@ npm run typecheck
 npm run lint
 npm test
 npm run build
-node dist/cli.js --version
+node dist/bin.js --version
 ```

@@ -1,6 +1,4 @@
-#!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 export const EXIT_OK = 0;
 export const EXIT_USAGE = 64;
@@ -41,11 +39,4 @@ export function runCli(argv: readonly string[]): CliResult {
     stdout: "",
     stderr: `molabel: unknown argument ${first}\n${USAGE}`,
   };
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const result = runCli(process.argv.slice(2));
-  process.stdout.write(result.stdout);
-  process.stderr.write(result.stderr);
-  process.exitCode = result.exitCode;
 }

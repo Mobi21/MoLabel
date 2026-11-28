@@ -108,7 +108,7 @@ PR6 touches only `src/routes/`, `src/doctor.ts` and one command entry in `src/cl
 - [ ] Files: tag `legacy-2026-11` on old `main`. Remove the old tree. Add `package.json`, the npm lockfile, `tsconfig.json`, `src/cli.ts`, `.github/workflows/ci.yml`, `docs/PLAN.md`, `docs/DESIGN.md`, `README.md` marked DRAFT.
 - [ ] Change: an empty tool that builds. CI runs typecheck, lint and tests on `ubuntu-latest` and `windows-latest`.
 - [ ] Unit: the CLI parses `--version`.
-- [ ] Live: on a clean clone, `npm ci`, `npm run build` and `node dist/cli.js --version` each exit 0, run one at a time so the check works in any shell. CI is green on both systems.
+- [ ] Live: on a clean clone, `npm ci`, `npm run build` and `node dist/bin.js --version` each exit 0, and the installed `molabel --version` prints the package version, run one at a time so the check works in any shell. CI is green on both systems.
 - [ ] Perf probe: startup of `molabel --version`. New in this PR. Reference: `node -e 0` took 48 ms.
 
 ## PR1: record shapes and the store

@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "bin": {
-    "molabel": "dist/cli.js"
+    "molabel": "dist/bin.js"
   },
   "files": [
     "dist"
@@ -18,7 +18,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
-    "test": "node --test \"src/**/*.test.ts\""
+    "test": "node --test \"src/**/*.test.ts\"",
+    "check:bin": "node scripts/check-bin.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
