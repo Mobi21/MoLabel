@@ -17,14 +17,22 @@ appendFileSync(join(process.argv[2], "calls.log"), "call\\n");
 writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), readFileSync(process.env.MOLABEL_INPUT));
 `;
 
-/** Passes when the output equals the key. Some outputs make it misbehave on purpose. */
+/**
+ * Answers yes when the output equals the key, by writing its answer to MOLABEL_ANSWER_FILE.
+ * Some outputs make it misbehave on purpose.
+ */
 const CHECK_COMMAND = `
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 const output = readFileSync(process.env.MOLABEL_OUTPUT_FILE, "utf8");
+const say = (answer) => writeFileSync(process.env.MOLABEL_ANSWER_FILE, answer);
 if (output === "crash") process.exit(3);
-if (output === "hang") setInterval(() => {}, 1000);
-else if (output === "no-key-given") process.exit(process.env.MOLABEL_KEY_FILE === undefined ? 0 : 1);
-else process.exit(output === readFileSync(process.env.MOLABEL_KEY_FILE, "utf8") ? 0 : 1);
+if (output === "throw") throw new Error("the check script broke");
+if (output === "exit-1") { say("no"); process.exit(1); }
+if (output === "silent") process.exit(0);
+if (output === "maybe") say("maybe\\n");
+else if (output === "hang") setInterval(() => {}, 1000);
+else if (output === "no-key-given") say(process.env.MOLABEL_KEY_FILE === undefined ? "yes" : "no");
+else say(output === readFileSync(process.env.MOLABEL_KEY_FILE, "utf8") ? "yes\\n" : "no");
 `;
 
 function configText(checks: string, stages = '["answer"]'): string {
@@ -90,6 +98,11 @@ stage = "answer"
 type = "equals"
 key = true
 
+[checks.contains-key]
+stage = "answer"
+type = "contains"
+key = true
+
 [checks.contains-value]
 stage = "answer"
 type = "contains"
@@ -112,6 +125,7 @@ value = "x"
       await cli(directory, "grade");
       assert.deepEqual(answers(directory), {
         "equals-key": { a: "yes", b: "no", c: "unknown: case c has no key" },
+        "contains-key": { a: "yes", b: "yes", c: "unknown: case c has no key" },
         "contains-value": { a: "yes", b: "yes", c: "no" },
         "equals-value": { a: "no", b: "no", c: "yes" },
       });
@@ -119,7 +133,7 @@ value = "x"
   );
 });
 
-test("a JSON check reads the output as JSON, its fields, and the key as JSON", async () => {
+test("a JSON check reads the key first: a bad key is unknown, a bad output is no", async () => {
   const checks = `
 [checks.same-as-key]
 stage = "answer"
@@ -137,6 +151,8 @@ fields = ["a", "b"]
     { id: "not-json", input: "not json", key: "{}" },
     { id: "bad-key", input: '{"a": 1, "b": 2}', key: "not json" },
     { id: "array", input: '["a", "b"]', key: '["a", "b"]' },
+    { id: "both-bad", input: "not json", key: "not json either" },
+    { id: "no-key", input: "not json" },
   ]);
   await withProject(
     { "molabel.toml": configText(checks), "cases.jsonl": cases, "agent.mjs": ECHO_AGENT },
@@ -150,6 +166,8 @@ fields = ["a", "b"]
           "not-json": "no",
           "bad-key": "unknown: the key of case bad-key is not JSON",
           array: "yes",
+          "both-bad": "unknown: the key of case both-bad is not JSON",
+          "no-key": "unknown: case no-key has no key",
         },
         "has-fields": {
           same: "yes",
@@ -157,13 +175,15 @@ fields = ["a", "b"]
           "not-json": "no",
           "bad-key": "yes",
           array: "no",
+          "both-bad": "no",
+          "no-key": "no",
         },
       });
     },
   );
 });
 
-test("a command check answers by exit code, and gives unknown when it cannot run", async () => {
+test("a command check answers in its answer file, and gives unknown when it cannot", async () => {
   const checks = `
 [checks.by-command]
 stage = "answer"
@@ -187,6 +207,10 @@ command = ["molabel-no-such-command-3f9"]
     { id: "pass", input: "42", key: "42" },
     { id: "fail", input: "41", key: "42" },
     { id: "crash", input: "crash", key: "42" },
+    { id: "throw", input: "throw", key: "42" },
+    { id: "exit-1", input: "exit-1", key: "42" },
+    { id: "silent", input: "silent", key: "42" },
+    { id: "maybe", input: "maybe", key: "42" },
     { id: "hang", input: "hang", key: "42" },
     { id: "no-key-given", input: "no-key-given", key: "42" },
   ]);
@@ -204,10 +228,17 @@ command = ["molabel-no-such-command-3f9"]
       // The hung check is ended at its timeout of 1 s, not left running.
       assert.ok(Date.now() - started < 15_000, `grading took ${Date.now() - started} ms`);
       const found = answers(directory);
-      assert.deepEqual(found["by-command"], {
+      const { throw: thrown, ...rest } = found["by-command"] ?? {};
+      // Node prints its version last when a script throws, so only the start is fixed.
+      assert.match(thrown ?? "", /^unknown: the check command exited with code 1: /);
+      assert.deepEqual(rest, {
         pass: "yes",
         fail: "no",
         crash: "unknown: the check command exited with code 3",
+        "exit-1": "unknown: the check command exited with code 1",
+        silent: "unknown: the check command exited 0 without writing yes or no to its answer file",
+        maybe:
+          'unknown: the check command wrote "maybe" to its answer file, where yes or no was expected',
         hang: "unknown: the check command timed out after 1 s",
         "no-key-given": "no",
       });

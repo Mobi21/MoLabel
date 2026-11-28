@@ -31,11 +31,12 @@ const NAME_RULE =
   'must start with a letter or digit and use only letters, digits, ".", "_" and "-"';
 
 /**
- * How molabel's own code checks work: how text is compared, how JSON is read and how a check
- * command's exit code is read. It is part of every code grader's identity, so bumping it
- * regrades every code check.
+ * How molabel's own code checks work: how text is compared, how JSON and the key are read,
+ * and how a check command gives its answer. It is part of every code grader's identity, so
+ * bumping it regrades every code check. Version 2: a command answers in its answer file, and
+ * a JSON check reads the key before the output.
  */
-export const CODE_CHECKS_VERSION = 1;
+export const CODE_CHECKS_VERSION = 2;
 
 /** The names of measurements molabel records itself start with this. */
 export const OWN_MEASUREMENT = "molabel.";

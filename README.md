@@ -29,7 +29,7 @@ type = "equals"   # or "contains", "json", "command"
 key = true        # compare with the case's key, or give a fixed value = "..."
 ```
 
-A check that cannot run, because its command crashed or timed out or the stage is missing, gives "unknown", never "no". The report shows the pass rate with unknowns left out, and the rate if every unknown were a fail and if every unknown were a pass. A `command` check passes on exit 0 and fails on exit 1. Any other exit is "unknown", so a check command should exit 2 when it cannot decide. Editing a check command's script does not regrade, because MoLabel sees only the command line; rename the check to regrade it.
+A check that cannot run, because its command crashed or timed out or the stage is missing, gives "unknown", never "no". The report shows the pass rate with unknowns left out, and the rate if every unknown were a fail and if every unknown were a pass. A `command` check answers by writing `yes` or `no` to the file named by `MOLABEL_ANSWER_FILE` and exiting 0. Any other ending is "unknown": a nonzero exit, a crash, a timeout, or no answer written. So a check script that throws is never read as "no". Editing a check command's script does not regrade, because MoLabel sees only the command line; rename the check to regrade it.
 
 Claims go in `[claims.<name>]` tables with `text`, `measure` (a check name), `left` and `right` (variant names), and optionally `improve_by` and `regress_by`. If you edit them after a run has started, the report says so in its first line.
 

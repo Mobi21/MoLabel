@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -24,9 +24,6 @@ import {
 } from "./records.ts";
 import { commandEnvironment, failureReason, runCommand } from "./runner.ts";
 import type { Store, Stored } from "./store.ts";
-
-/** A check command's exit code for "no". Exit 0 is "yes", and any other ending is "unknown". */
-export const CHECK_NO_EXIT = 1;
 
 /** The verdict a check gives one trial, before it is answered. */
 export interface Wanted {
@@ -72,9 +69,32 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
 }
 
 /**
+ * Reads what a check command wrote to its answer file: `yes` or `no`, with whitespace at
+ * either end ignored. Anything else, or no file, is unknown.
+ */
+function readAnswer(file: string): VerdictValue {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8").trim();
+  } catch {
+    return unknown("the check command exited 0 without writing yes or no to its answer file");
+  }
+  if (text === "yes" || text === "no") {
+    return { type: text };
+  }
+  const shown = text.length > 40 ? `${text.slice(0, 40)}...` : text;
+  return unknown(
+    `the check command wrote ${JSON.stringify(shown)} to its answer file, where yes or no was expected`,
+  );
+}
+
+/**
  * Runs a check command in an empty folder holding `output`, the stage's content, and `key`
- * when the check reads it. The command runs like the run command: no shell, input closed,
- * and its whole process tree ended at the timeout. Returns null when `stop` ended it.
+ * when the check reads it. The command answers by exiting 0 after writing `yes` or `no` to
+ * the file MOLABEL_ANSWER_FILE names. Any other ending is unknown, so a script that crashes
+ * is never read as "no", whatever its exit code. The command runs like the run command: no
+ * shell, input closed, and its whole process tree ended at the timeout. Returns null when
+ * `stop` ended it.
  */
 async function askCommand(
   test: CommandTest,
@@ -88,8 +108,10 @@ async function askCommand(
   try {
     const output = join(folder, "output");
     writeFileSync(output, content);
+    const answerFile = join(folder, "answer");
     const extra: Record<string, string> = {
       MOLABEL_OUTPUT_FILE: output,
+      MOLABEL_ANSWER_FILE: answerFile,
       MOLABEL_STAGE: stage,
     };
     if (expected !== null) {
@@ -102,20 +124,18 @@ async function askCommand(
     if (ended.cut === "stopped") {
       return null;
     }
-    if (ended.cut === null && ended.startError === null && ended.code === CHECK_NO_EXIT) {
-      return yesNo(false);
-    }
     const reason = failureReason(ended, argv[0] as string, timeoutMs);
-    return reason === null ? yesNo(true) : unknown(`the check command ${reason}`);
+    return reason === null ? readAnswer(answerFile) : unknown(`the check command ${reason}`);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
 }
 
 /**
- * Answers one wanted verdict. A check that cannot run gives "unknown" with the reason, never
- * "no": the stage is missing, the case has no key, the key is not JSON, or the command
- * crashed, timed out or could not start. Returns null when `stop` ended a command.
+ * Answers one wanted verdict. A check that cannot be made gives "unknown" with the reason,
+ * never "no": the stage is missing, the case has no key, the key is not JSON, or the command
+ * did not exit 0 with an answer. The key is read before the output, so a bad key is unknown
+ * whatever the output holds. Returns null when `stop` ended a command.
  */
 export async function answer(
   wanted: Wanted,
@@ -151,6 +171,10 @@ export async function answer(
       );
     }
     case "json": {
+      const key = expected === null ? null : parseJson(expected);
+      if (key !== null && !key.ok) {
+        return unknown(`the key of case ${wanted.case.record.id} is not JSON`);
+      }
       const parsed = parseJson(text);
       if (!parsed.ok) {
         return yesNo(false);
@@ -164,14 +188,7 @@ export async function answer(
           return yesNo(false);
         }
       }
-      if (expected === null) {
-        return yesNo(true);
-      }
-      const key = parseJson(expected);
-      if (!key.ok) {
-        return unknown(`the key of case ${wanted.case.record.id} is not JSON`);
-      }
-      return yesNo(canonicalJson(value) === canonicalJson(key.value));
+      return yesNo(key === null || canonicalJson(value) === canonicalJson(key.value));
     }
     case "command":
       return askCommand(test, check.stage, content, expected, project, stop);
