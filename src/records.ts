@@ -1,0 +1,241 @@
+import { createHash } from "node:crypto";
+
+/** Bumped when a shape changes. A later version may add fields, and old records must still load. */
+export const RECORD_VERSION = 1;
+
+export type Hash = string;
+export type Json =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly Json[]
+  | { readonly [key: string]: Json };
+
+/** One input to the system under test. */
+export interface CaseRecord {
+  readonly v: number;
+  readonly kind: "case";
+  readonly id: string;
+  /** Related cases are averaged together before variants are compared. */
+  readonly family: string;
+  /** Families that are not independent of each other share a group. */
+  readonly group: string;
+  readonly heldOut: boolean;
+  readonly input: Hash;
+  /** The expected answer. Stored apart from the input and never given to the run command. */
+  readonly key: Hash | null;
+}
+
+/** One version of the system under test. */
+export interface VariantRecord {
+  readonly v: number;
+  readonly kind: "variant";
+  readonly name: string;
+  readonly settings: Json;
+  /** Set when the variant is a git tree. */
+  readonly tree: Hash | null;
+}
+
+/** Something the system produced. With a parent and a locator it is a part of another output. */
+export interface OutputRecord {
+  readonly v: number;
+  readonly kind: "output";
+  readonly content: Hash;
+  readonly parent: Hash | null;
+  readonly locator: string | null;
+}
+
+export type TrialStatus = "complete" | "partial" | "failed";
+
+export interface TrialStage {
+  readonly name: string;
+  readonly output: Hash;
+}
+
+/** One variant working one case once. */
+export interface TrialRecord {
+  readonly v: number;
+  readonly kind: "trial";
+  readonly variant: Hash;
+  readonly case: string;
+  readonly n: number;
+  readonly status: TrialStatus;
+  readonly stages: readonly TrialStage[];
+  /** Hash of the settings both variants in a comparison must share. */
+  readonly evaluation: Hash;
+  /** Why the trial is partial or failed. */
+  readonly reason: string | null;
+}
+
+export type CheckBy = "code" | "judge" | "person";
+export type CheckAnswer = "pass_fail" | "scale" | "pick";
+
+/** One question asked of an output. */
+export interface CheckRecord {
+  readonly v: number;
+  readonly kind: "check";
+  readonly name: string;
+  readonly by: CheckBy;
+  readonly answer: CheckAnswer;
+  readonly ask: string;
+  readonly scale: { readonly min: number; readonly max: number } | null;
+}
+
+/** Whoever answers a check: code at a version, a model with a prompt, or a person. */
+export interface GraderRecord {
+  readonly v: number;
+  readonly kind: "grader";
+  readonly by: CheckBy;
+  readonly identity: Json;
+}
+
+export type VerdictValue =
+  | { readonly type: "yes" }
+  | { readonly type: "no" }
+  | { readonly type: "unknown"; readonly reason: string }
+  | { readonly type: "score"; readonly score: number }
+  | { readonly type: "pick"; readonly index: number };
+
+/** One grader's answer to one check about one or more outputs. */
+export interface VerdictRecord {
+  readonly v: number;
+  readonly kind: "verdict";
+  readonly check: Hash;
+  /** In the order they were shown. More than one for a comparison. */
+  readonly outputs: readonly Hash[];
+  /** Hash of everything else the grader was shown. */
+  readonly context: Hash | null;
+  readonly grader: Hash;
+  readonly value: VerdictValue;
+  readonly note: string | null;
+}
+
+/** A named number for one trial that no grader produced, such as cost or time. */
+export interface MeasurementRecord {
+  readonly v: number;
+  readonly kind: "measurement";
+  readonly trial: Hash;
+  readonly name: string;
+  readonly value: number;
+}
+
+/** A sentence that names one measure and two variants. */
+export interface ClaimRecord {
+  readonly v: number;
+  readonly kind: "claim";
+  readonly text: string;
+  readonly measure: string;
+  readonly left: string;
+  readonly right: string;
+  /** How much better counts as an improvement. */
+  readonly improveBy: number;
+  /** How much worse counts as a regression. */
+  readonly regressBy: number;
+  /** Hash of the claims file this claim came from, fixed before a run starts. */
+  readonly claimsFile: Hash;
+}
+
+export type AnyRecord =
+  | CaseRecord
+  | VariantRecord
+  | OutputRecord
+  | TrialRecord
+  | CheckRecord
+  | GraderRecord
+  | VerdictRecord
+  | MeasurementRecord
+  | ClaimRecord;
+
+export type RecordKind = AnyRecord["kind"];
+export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
+
+export const RECORD_KINDS: readonly RecordKind[] = [
+  "case",
+  "variant",
+  "output",
+  "trial",
+  "check",
+  "grader",
+  "verdict",
+  "measurement",
+  "claim",
+];
+
+/** JSON with object keys sorted, so equal values always give equal text. */
+export function canonicalJson(value: Json): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  const object = value as { readonly [key: string]: Json };
+  const entries = Object.keys(object)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key] as Json)}`);
+  return `{${entries.join(",")}}`;
+}
+
+export function hashText(text: string | Uint8Array): Hash {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export function hashJson(value: Json): Hash {
+  return hashText(canonicalJson(value));
+}
+
+/**
+ * The part of a record that names it. Two records with the same identity are the same
+ * record: the second write is ignored. Results such as a verdict's value are left out,
+ * so one grader gives one answer per check, output and context.
+ */
+function identityOf(record: AnyRecord): Json {
+  switch (record.kind) {
+    case "case":
+      return { id: record.id };
+    case "variant":
+      return { settings: record.settings, tree: record.tree };
+    case "output":
+      return { content: record.content, parent: record.parent, locator: record.locator };
+    case "trial":
+      return {
+        variant: record.variant,
+        case: record.case,
+        n: record.n,
+        evaluation: record.evaluation,
+      };
+    case "check":
+      return {
+        name: record.name,
+        by: record.by,
+        answer: record.answer,
+        ask: record.ask,
+        scale: record.scale,
+      };
+    case "grader":
+      return { by: record.by, identity: record.identity };
+    case "verdict":
+      return {
+        check: record.check,
+        outputs: record.outputs,
+        context: record.context,
+        grader: record.grader,
+      };
+    case "measurement":
+      return { trial: record.trial, name: record.name };
+    case "claim":
+      return {
+        measure: record.measure,
+        left: record.left,
+        right: record.right,
+        improveBy: record.improveBy,
+        regressBy: record.regressBy,
+        claimsFile: record.claimsFile,
+      };
+  }
+}
+
+export function keyOf(record: AnyRecord): Hash {
+  return hashJson({ kind: record.kind, identity: identityOf(record) });
+}

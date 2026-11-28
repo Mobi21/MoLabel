@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  hashText,
+  keyOf,
+  type OutputRecord,
+  RECORD_VERSION,
+  type VariantRecord,
+} from "./records.ts";
+import { SAMPLES } from "./samples.test-data.ts";
+import { Store } from "./store.ts";
+
+function withStore(run: (store: Store, directory: string) => void): void {
+  const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
+  const store = new Store(directory);
+  try {
+    run(store, directory);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function output(content: string): OutputRecord {
+  return {
+    v: RECORD_VERSION,
+    kind: "output",
+    content: hashText(content),
+    parent: null,
+    locator: null,
+  };
+}
+
+test("a stored record is read back under its key", () => {
+  withStore((store) => {
+    const sample = SAMPLES.find((record) => record.kind === "case");
+    assert.ok(sample?.kind === "case");
+    assert.equal(store.commit({ records: [sample] }).written, 1);
+    assert.deepEqual(store.get("case", keyOf(sample))?.record, sample);
+    assert.equal(store.has("case", keyOf(sample)), true);
+    assert.equal(store.has("trial", keyOf(sample)), false);
+  });
+});
+
+test("a second write of the same key changes nothing", () => {
+  withStore((store) => {
+    const verdict = SAMPLES.find((record) => record.kind === "verdict");
+    assert.ok(verdict?.kind === "verdict");
+    assert.equal(store.commit({ records: [verdict] }).written, 1);
+    const changed = { ...verdict, value: { type: "yes" } as const };
+    assert.equal(store.commit({ records: [changed] }).written, 0);
+    assert.equal(store.count("verdict"), 1);
+    assert.deepEqual(store.get("verdict", keyOf(verdict))?.record.value, verdict.value);
+  });
+});
+
+test("records come back in the order they were written", () => {
+  withStore((store) => {
+    const records = ["one", "two", "three"].map(output);
+    store.commit({ contents: ["one", "two", "three"], records });
+    const listed = store.list("output");
+    assert.deepEqual(
+      listed.map((stored) => stored.record.content),
+      records.map((record) => record.content),
+    );
+    assert.ok(
+      listed.every((stored, index) => index === 0 || stored.seq > (listed[index - 1]?.seq ?? 0)),
+    );
+  });
+});
+
+test("content is stored once and read back byte for byte", () => {
+  withStore((store, directory) => {
+    const first = store.commit({ contents: ["héllo\n"], records: [output("héllo\n")] });
+    const second = store.commit({ contents: ["héllo\n"], records: [] });
+    assert.deepEqual(first.contents, second.contents);
+    const [hash] = first.contents;
+    assert.ok(hash !== undefined);
+    assert.equal(store.readContent(hash)?.toString("utf8"), "héllo\n");
+    const files = readdirSync(join(directory, "objects"), { recursive: true }).filter((name) =>
+      String(name).endsWith(hash),
+    );
+    assert.equal(files.length, 1);
+  });
+});
+
+test("an output whose content file is missing is not returned", () => {
+  withStore((store) => {
+    const orphan = output("never written");
+    const kept = output("written");
+    store.commit({ contents: ["written"], records: [orphan, kept] });
+    assert.equal(store.count("output"), 2);
+    assert.equal(store.get("output", keyOf(orphan)), undefined);
+    assert.deepEqual(
+      store.list("output").map((stored) => stored.key),
+      [keyOf(kept)],
+    );
+  });
+});
+
+test("a failed group stores none of its records", () => {
+  withStore((store) => {
+    const good = output("good");
+    // A value that cannot be turned into JSON makes the second record fail after the first was inserted.
+    const bad = {
+      v: RECORD_VERSION,
+      kind: "variant",
+      name: "bad",
+      settings: { size: 1n },
+      tree: null,
+    } as unknown as VariantRecord;
+    assert.throws(() => store.commit({ contents: ["good"], records: [good, bad] }));
+    assert.equal(store.count("output"), 0);
+    assert.equal(store.integrity(), "ok");
+    assert.equal(store.commit({ records: [good] }).written, 1);
+  });
+});
+
+test("a store reopened from disk holds what was written", () => {
+  const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
+  try {
+    const first = new Store(directory);
+    first.commit({ records: [...SAMPLES] });
+    first.close();
+    const second = new Store(directory);
+    assert.equal(
+      SAMPLES.every((sample) => second.has(sample.kind, keyOf(sample)) || sample.kind === "output"),
+      true,
+    );
+    assert.equal(second.count("verdict"), 1);
+    second.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
