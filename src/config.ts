@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import {
   type CaseRecord,
   type CheckRecord,
@@ -424,7 +424,11 @@ export function loadConfig(project: string): Config {
   };
 }
 
-/** A list of paths inside the project folder, written with "/" and never leaving it. */
+/**
+ * A list of paths strictly inside the project folder. Either separator counts, since Windows
+ * reads both. A name is compared as Windows reads it, without trailing dots and spaces and
+ * in any case, so ".GIT." is ".git".
+ */
 function projectPaths(
   value: TomlValue | undefined,
   fail: (detail: string) => never,
@@ -432,11 +436,20 @@ function projectPaths(
 ): string[] {
   const paths = stringList(value ?? [], fail, name);
   for (const path of paths) {
-    const parts = path.split(/[/]/);
-    if (path === "" || isAbsolute(path) || /^[A-Za-z]:/.test(path) || parts.includes("..")) {
+    const parts = path.split(/[\\/]/).filter((part) => part !== "" && part !== ".");
+    if (
+      parts.length === 0 ||
+      isAbsolute(path) ||
+      win32.isAbsolute(path) ||
+      parts.some((part) => /^\.\.+$/.test(part) || part.includes(":"))
+    ) {
       fail(`${name} holds ${JSON.stringify(path)}; each must be a path inside the project folder`);
     }
-    if (parts[0] === STORE_FOLDER) {
+    const names = parts.map((part) => part.replace(/[. ]+$/, "").toLowerCase());
+    if (names.includes(".git")) {
+      fail(`${name} holds ${JSON.stringify(path)}; a .git folder belongs to git`);
+    }
+    if (names[0] === STORE_FOLDER) {
       fail(`${name} holds ${JSON.stringify(path)}; ${STORE_FOLDER} is molabel's own folder`);
     }
   }

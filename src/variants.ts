@@ -127,7 +127,9 @@ export function workingTreeHash(project: string, repo: Repo, inputs: readonly st
       copyFileSync(repo.index, index);
     }
     const env = { ...process.env, GIT_INDEX_FILE: index };
-    git(["add", "--all", "--", ":/", `:(exclude)${STORE_FOLDER}`], project, env);
+    // No exclude pathspec here: git refuses one that names an ignored folder, and the store
+    // folder is removed from the copy below.
+    git(["add", "--all", "--", ":/"], project, env);
     const present = inputs.filter((input) => existsSync(join(project, input)));
     if (present.length > 0) {
       git(["--literal-pathspecs", "add", "--force", "--", ...present], project, env);

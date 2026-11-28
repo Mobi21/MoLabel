@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import { test } from "node:test";
 import { takeRunLock } from "./lock.ts";
 import {
   findRepo,
+  GitError,
   linkFolder,
   lockState,
   prepareWorktree,
@@ -124,6 +126,37 @@ test("a project in a subfolder leaves out its own store folder, and the tracked 
     assert.equal(workingTreeHash(project, repo, []), before);
     writeFileSync(join(root, "agent.mjs"), "outside the project folder\n");
     assert.notEqual(workingTreeHash(project, repo, []), before, "the whole repository counts");
+  });
+});
+
+test("a .gitignore that lists the store folder does not stop hashing", async () => {
+  await withRepo((root, repo) => {
+    writeFileSync(join(root, ".gitignore"), "node_modules/\n.molabel/\n");
+    git(root, "commit", "-q", "-am", "ignore the store");
+    mkdirSync(join(root, ".molabel"));
+    writeFileSync(join(root, ".molabel", "store.db"), "rows");
+    assert.equal(workingTreeHash(root, repo, []), git(root, "rev-parse", "HEAD^{tree}").trim());
+  });
+});
+
+test("the copy of the index is removed when hashing fails", async () => {
+  await withRepo((root, repo) => {
+    const temp = mkdtempSync(join(tmpdir(), "molabel-temp-"));
+    const saved = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
+    try {
+      Object.assign(process.env, { TMPDIR: temp, TEMP: temp, TMP: temp });
+      assert.equal(tmpdir(), temp);
+      // A folder outside any repository: the first git command fails.
+      assert.throws(() => workingTreeHash(temp, repo, []), GitError);
+      assert.deepEqual(readdirSync(temp), []);
+      assert.ok(existsSync(join(root, ".git", "index")), "the real index is still there");
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 });
 

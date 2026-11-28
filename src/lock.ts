@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -42,8 +42,13 @@ function readHolder(file: string): number | null {
 export function takeRunLock(directory: string): RunLock {
   mkdirSync(directory, { recursive: true });
   const ignore = join(directory, ".gitignore");
-  if (!existsSync(ignore)) {
-    writeFileSync(ignore, "*\n");
+  try {
+    // "wx" never writes over a file the user put there, nor through a link.
+    writeFileSync(ignore, "*\n", { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
   }
   const pidFile = join(directory, "run.pid");
   const db = new DatabaseSync(join(directory, "run.lock"), { timeout: 0 });

@@ -257,6 +257,21 @@ test("a path outside the project, or in the store folder, is refused", () => {
     ['inputs = ["/etc/passwd"]', "each must be a path inside the project folder"],
     ['inputs = ["C:/secret"]', "each must be a path inside the project folder"],
     ['inputs = [".molabel/store.db"]', ".molabel is molabel's own folder"],
+    // Windows reads "\" as a separator, so these climb out there.
+    ['link = ["sub\\\\..\\\\..\\\\outside"]', "each must be a path inside the project folder"],
+    ['link = ["..\\\\node_modules"]', "each must be a path inside the project folder"],
+    ['inputs = ["\\\\\\\\server\\\\share"]', "each must be a path inside the project folder"],
+    ['inputs = ["C:secret"]', "each must be a path inside the project folder"],
+    ['link = ["."]', "each must be a path inside the project folder"],
+    ['link = ["./"]', "each must be a path inside the project folder"],
+    ['link = [""]', "each must be a path inside the project folder"],
+    ['link = ["a/.../b"]', "each must be a path inside the project folder"],
+    ['link = [".git"]', "a .git folder belongs to git"],
+    ['inputs = [".git/config"]', "a .git folder belongs to git"],
+    ['link = ["./.GIT."]', "a .git folder belongs to git"],
+    ['link = ["vendor/lib/.git"]', "a .git folder belongs to git"],
+    ['link = [".molabel\\\\worktrees"]', ".molabel is molabel's own folder"],
+    ['link = ["./.Molabel"]', ".molabel is molabel's own folder"],
     ["setup = []", "setup must name a command"],
   ] as const) {
     const error = refusal({ "molabel.toml": `${line}\n${CONFIG}`, "cases.jsonl": CASES });
