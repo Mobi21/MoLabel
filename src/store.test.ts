@@ -220,3 +220,28 @@ test("a store reopened from disk holds what was written", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("records stored before the plan kind existed still load", () => {
+  const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
+  try {
+    // Rows exactly as the first version of the store wrote them, before "plan" was added.
+    const db = new DatabaseSync(join(directory, "store.db"));
+    db.exec(
+      "create table record (seq integer primary key autoincrement, kind text not null, key text not null, body text not null, unique (kind, key))",
+    );
+    const insert = db.prepare("insert into record (kind, key, body) values (?, ?, ?)");
+    const old = SAMPLES.filter((sample) => sample.kind !== "plan" && sample.kind !== "output");
+    for (const sample of old) {
+      insert.run(sample.kind, keyOf(sample), JSON.stringify(sample));
+    }
+    db.close();
+    const store = new Store(directory);
+    for (const sample of old) {
+      assert.deepEqual(store.get(sample.kind, keyOf(sample))?.record, sample);
+    }
+    assert.deepEqual(store.list("plan"), []);
+    store.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
