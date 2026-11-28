@@ -177,7 +177,7 @@ PR6 touches only `src/routes/`, `src/doctor.ts` and one command entry in `src/cl
 
 - [ ] Depends on: PR4.
 - [ ] Files: `src/variants.ts`, `src/runner.ts`, `src/cli.ts`.
-- [ ] Change: `molabel compare <ref>`. The working tree runs in place. The other ref runs in a worktree kept under `.molabel/worktrees/` and reused.
+- [ ] Change: `molabel compare <ref>`. The working tree runs in place. The other ref runs in a worktree kept outside the repository, in the per-user cache folder, and reused. Molabel records the worktrees it made in `.molabel/worktrees.json` and touches no other.
 - [ ] Change: a variant's identity is its settings plus a tree hash. For the working tree the hash covers tracked files as edited and untracked files that are not ignored. Ignored files are left out unless the config lists them under `inputs`. The `.molabel/` folder is never part of the hash.
 - [ ] Change: the working tree is hashed before and after its trials. If the two hashes differ, those trials are discarded and the command says the tree changed during the run. A file changed and then restored mid-run is not caught, and the docs say so.
 - [ ] Change: dependencies in a worktree. The config may give a `setup` command, run once per worktree and again when the lockfile changes. It may list folders under `link`, which are linked from the main checkout when the two lockfiles are identical. On Windows the link is a directory junction. If linking fails, `setup` runs. A run that fails in a worktree with neither set says so.

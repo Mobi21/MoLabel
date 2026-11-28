@@ -24,7 +24,7 @@ molabel clean            remove the git worktrees compare keeps
 
 ## Did my change help?
 
-In a git repository, `molabel compare <ref>` needs no variants in `molabel.toml`, only `run`, `cases`, `stages` and at least one check. It runs the working tree where it is and the ref in a git worktree it keeps under `.molabel/worktrees/`, runs only the trials not stored yet, grades both sides, and prints for each check whether the working tree is better than the ref, worse, or cannot tell. It exits with code 3 when the working tree is worse. Run it again and nothing reruns; edit a file and only the working tree's trials run. `--variant <name>` runs both sides with that variant's settings.
+In a git repository, `molabel compare <ref>` needs no variants in `molabel.toml`, only `run`, `cases`, `stages` and at least one check. It runs the working tree where it is and the ref in a git worktree it keeps outside your repository, in your user cache folder (`%LOCALAPPDATA%\molabel\worktrees` on Windows, `~/Library/Caches/molabel/worktrees` on macOS, `$XDG_CACHE_HOME` or `~/.cache` then `molabel/worktrees` on Linux, or the folder `MOLABEL_WORKTREES` names), runs only the trials not stored yet, grades both sides, and prints for each check whether the working tree is better than the ref, worse, or cannot tell. It exits with code 3 when the working tree is worse. Run it again and nothing reruns; edit a file and only the working tree's trials run. `--variant <name>` runs both sides with that variant's settings.
 
 Both sides use your working tree's cases, checks, run command and stages, so they are always comparable. If the ref's `molabel.toml` would have run it differently, `compare` says so.
 
@@ -36,7 +36,11 @@ setup = ["npm", "ci"]     # run in the worktree otherwise; on Windows ["cmd", "/
 inputs = [".env"]         # ignored files that should still count as part of your code
 ```
 
-On Windows a link is a directory junction. Removing it never deletes what it points to.
+On Windows a link is a directory junction. Removing it never deletes what it points to. Paths in `link` and `inputs` must stay inside the project, and may not be or lie in `.git` or `.molabel`. If the worktree already has something at a `link` path that MoLabel did not link, it is left alone and `setup` runs instead.
+
+MoLabel only touches worktrees it made. It records them in `.molabel/worktrees.json` and checks each one before it checks out, links, installs or deletes anything there. `molabel clean` removes those worktrees and names any other folder it finds instead of deleting it.
+
+Repositories with initialized submodules are not supported yet: MoLabel cannot see edits inside a submodule, so `compare` refuses, and `run` says that edits do not make stored trials stale.
 
 MoLabel identifies your code by its git tree: tracked files as edited, untracked files that are not ignored, and anything listed in `inputs`. So in a git repository an edit to your files also makes `molabel run` stop reusing old trials, and if your files change while trials run, those trials are thrown out and run again. A file changed and changed back during a run is not noticed. Stores from before this version rerun their trials once in a git repository.
 
