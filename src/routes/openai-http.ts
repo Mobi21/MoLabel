@@ -133,7 +133,7 @@ export function openaiHttpRoute(
               : response.status === 401 || response.status === 403
                 ? "logged-out"
                 : "error";
-          const snippet = scrub(body.slice(0, BODY_SNIPPET), key).trim();
+          const snippet = scrub(body, key).slice(0, BODY_SNIPPET).trim();
           return {
             ok: false,
             kind,
