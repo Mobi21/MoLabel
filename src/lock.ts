@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -14,6 +14,36 @@ export class LockedError extends Error {
     );
     this.holder = holder;
   }
+}
+
+/** The store folder is a link, or a file molabel writes is in the way. Nothing was written. */
+export class StoreFolderError extends Error {}
+
+/** Refuses a store folder that is a link, so nothing molabel writes lands somewhere else. */
+export function requireRealStoreFolder(directory: string): void {
+  if (lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+    throw new StoreFolderError(
+      `${directory} is a link, so molabel will not write through it. Make it a real folder, then run again.`,
+    );
+  }
+}
+
+/**
+ * Writes `text` to a new file at `path` and renames it over `target`. "wx" makes the write
+ * fail when anything, a link included, is already at `path`, so it never writes through one.
+ */
+export function replaceFile(path: string, text: string, target: string): void {
+  try {
+    writeFileSync(path, text, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new StoreFolderError(
+        `${path} is there already, so molabel will not write it. If no molabel is running, delete it, then run again.`,
+      );
+    }
+    throw error;
+  }
+  renameSync(path, target);
 }
 
 export interface RunLock {
@@ -40,6 +70,7 @@ function readHolder(file: string): number | null {
  * keeps in it out of the project's `git status`.
  */
 export function takeRunLock(directory: string): RunLock {
+  requireRealStoreFolder(directory);
   mkdirSync(directory, { recursive: true });
   const ignore = join(directory, ".gitignore");
   try {
@@ -61,9 +92,12 @@ export function takeRunLock(directory: string): RunLock {
     }
     throw error;
   }
-  const temporary = `${pidFile}.${process.pid}.tmp`;
-  writeFileSync(temporary, String(process.pid));
-  renameSync(temporary, pidFile);
+  try {
+    replaceFile(`${pidFile}.${process.pid}.tmp`, String(process.pid), pidFile);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return {
     release() {
       // Before the lock is dropped, so a run that takes it next keeps its own run.pid.

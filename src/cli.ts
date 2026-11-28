@@ -10,7 +10,7 @@ import {
   type Variant,
 } from "./config.ts";
 import { type GradeSummary, grade } from "./grade.ts";
-import { LockedError, type RunLock, takeRunLock } from "./lock.ts";
+import { LockedError, type RunLock, StoreFolderError, takeRunLock } from "./lock.ts";
 import { discardedTrials, makePlan, type Plan } from "./plan.ts";
 import {
   type DiscardRecord,
@@ -571,8 +571,13 @@ async function compareCommand(
     });
     lines.push(
       `Worktree for ${ref}: ${worktree.folder}, ${worktree.made ? "made now" : "reused"}; ${dependencyText(worktree)}.`,
+      ...worktree.notes.map((left) => `Left alone: ${left}.`),
     );
-    const note = refConfigNote(worktree, loaded, ref);
+    const { projectProblem } = worktree;
+    if (projectProblem !== null) {
+      lines.push(`${ref}'s trials fail without running: ${projectProblem}.`);
+    }
+    const note = projectProblem === null ? refConfigNote(worktree, loaded, ref) : null;
     if (note !== null) {
       lines.push(note);
     }
@@ -604,7 +609,7 @@ async function compareCommand(
         config,
         (variant) =>
           variant.key === other.key
-            ? { project: worktree.project, failureNote }
+            ? { project: worktree.project, failureNote, cannotRun: projectProblem }
             : { project, failureNote: null },
         store,
         (trial, task) => {
@@ -635,6 +640,8 @@ async function compareCommand(
           made: worktree.made,
           dependencies: worktree.dependencies,
           linkProblem: worktree.linkProblem,
+          projectProblem,
+          notes: worktree.notes,
         },
         note,
         plan: planFacts(plan, ran),
@@ -797,6 +804,14 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
     }
     if (error instanceof WorktreeError) {
       return { exitCode: EXIT_TRIALS_FAILED, stdout: "", stderr: `molabel: ${error.message}\n` };
+    }
+    if (error instanceof StoreFolderError) {
+      return {
+        exitCode: EXIT_TRIALS_FAILED,
+        stdout: "",
+        stderr: `molabel: ${error.message}
+`,
+      };
     }
     if (error instanceof SetupError) {
       return { exitCode: EXIT_TRIALS_FAILED, stdout: "", stderr: `molabel: ${error.message}\n` };

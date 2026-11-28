@@ -240,12 +240,13 @@ test("inputs, setup and link are read, and variants may be left out", () => {
     'stages = ["answer"]',
     'inputs = [".env", "data/local"]',
     'setup = ["node", "{project}/install.mjs"]',
-    'link = ["node_modules", ".venv"]',
+    'link = ["node_modules", ".venv", "..cache", "a/..b"]',
   ].join("\n");
   const config = inProject({ "molabel.toml": text, "cases.jsonl": CASES }, loadConfig);
   assert.deepEqual(config.inputs, [".env", "data/local"]);
   assert.deepEqual(config.setup, ["node", "{project}/install.mjs"]);
-  assert.deepEqual(config.link, ["node_modules", ".venv"]);
+  // A name that only begins with two dots is a name, not a step up.
+  assert.deepEqual(config.link, ["node_modules", ".venv", "..cache", "a/..b"]);
   assert.deepEqual(config.variants, []);
   const plain = inProject({ "molabel.toml": CONFIG, "cases.jsonl": CASES }, loadConfig);
   assert.deepEqual([plain.inputs, plain.setup, plain.link], [[], null, []]);
@@ -254,6 +255,8 @@ test("inputs, setup and link are read, and variants may be left out", () => {
 test("a path outside the project, or in the store folder, is refused", () => {
   for (const [line, detail] of [
     ['link = ["../node_modules"]', "each must be a path inside the project folder"],
+    ['link = [".."]', "each must be a path inside the project folder"],
+    ['link = ["a/../b"]', "each must be a path inside the project folder"],
     ['inputs = ["/etc/passwd"]', "each must be a path inside the project folder"],
     ['inputs = ["C:/secret"]', "each must be a path inside the project folder"],
     ['inputs = [".molabel/store.db"]', ".molabel is molabel's own folder"],

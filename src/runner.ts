@@ -39,6 +39,8 @@ export interface Place {
   readonly project: string;
   /** Added to the reason of a failed trial, such as that a worktree has no dependencies. */
   readonly failureNote: string | null;
+  /** When set, no command runs, and each trial fails with this reason. */
+  readonly cannotRun?: string | null;
 }
 
 export interface RunSummary {
@@ -227,20 +229,25 @@ export async function runTrial(
     mkdirSync(output);
     const argv = config.run.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, place.project));
     const startedAt = performance.now();
-    const ended = await runCommand(
-      argv,
-      folder,
-      trialEnvironment(task, input, output),
-      config.timeoutMs,
-      stop,
-    );
+    const cannotRun = place.cannotRun ?? null;
+    const ended =
+      cannotRun === null
+        ? await runCommand(
+            argv,
+            folder,
+            trialEnvironment(task, input, output),
+            config.timeoutMs,
+            stop,
+          )
+        : null;
     const seconds = (performance.now() - startedAt) / 1000;
-    if (ended.cut === "stopped") {
+    if (ended?.cut === "stopped") {
       return null;
     }
 
     let status: TrialStatus = "complete";
-    let reason = failureReason(ended, argv[0] as string, config.timeoutMs);
+    let reason =
+      ended === null ? cannotRun : failureReason(ended, argv[0] as string, config.timeoutMs);
     const outputs: { record: OutputRecord; content: Buffer }[] = [];
     const stages: TrialStage[] = [];
     if (reason === null) {

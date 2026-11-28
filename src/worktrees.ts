@@ -5,15 +5,15 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { PROJECT_PLACEHOLDER } from "./config.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { PROJECT_PLACEHOLDER, projectPathProblem } from "./config.ts";
+import { replaceFile, requireRealStoreFolder } from "./lock.ts";
 import { canonicalJson, type Hash, hashJson, hashText } from "./records.ts";
 import { commandEnvironment, failureReason, runCommand } from "./runner.ts";
 import { canonicalPath, GitError, git, type Repo } from "./variants.ts";
@@ -133,6 +133,7 @@ function isEntry(value: unknown): value is WorktreeEntry {
 }
 
 function readRecord(store: string): WorktreeRecord {
+  requireRealStoreFolder(store);
   const file = join(store, RECORD_FILE);
   if (!existsSync(file)) {
     return new Map();
@@ -153,15 +154,15 @@ function readRecord(store: string): WorktreeRecord {
 
 function writeRecord(store: string, record: WorktreeRecord): void {
   const file = join(store, RECORD_FILE);
-  const temporary = `${file}.${process.pid}.tmp`;
   const worktrees = Object.fromEntries(record);
-  writeFileSync(temporary, `${JSON.stringify({ v: RECORD_VERSION, worktrees }, null, 2)}\n`);
-  renameSync(temporary, file);
+  const text = `${JSON.stringify({ v: RECORD_VERSION, worktrees }, null, 2)}\n`;
+  replaceFile(`${file}.${process.pid}.tmp`, text, file);
 }
 
+/** Whether `child` is `parent` or inside it, by whole names, so "..cache" is inside. */
 function isInside(child: string, parent: string): boolean {
   const path = relative(parent, child);
-  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
+  return path === "" || (!isAbsolute(path) && path.split(sep)[0] !== "..");
 }
 
 /** What is at `path`, without following a link. */
@@ -173,13 +174,22 @@ function kind(path: string): "missing" | "link" | "folder" | "other" {
   return found.isSymbolicLink() ? "link" : found.isDirectory() ? "folder" : "other";
 }
 
-/** The canonical path of an existing path, or the resolved path of a missing one. */
+/**
+ * The canonical path of `path`. For a missing path, the canonical path of the nearest folder
+ * above it that exists, with the rest appended, so a missing path and the way git spells it
+ * compare equal.
+ */
 function canonicalOrResolved(path: string): string {
+  const resolved = resolve(path);
+  const spelled = (name: string): string =>
+    process.platform === "win32" ? name.toLowerCase() : name;
   try {
-    return canonicalPath(path);
+    return canonicalPath(resolved);
   } catch {
-    const resolved = resolve(path);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    const parent = dirname(resolved);
+    return parent === resolved
+      ? spelled(resolved)
+      : join(canonicalOrResolved(parent), spelled(basename(resolved)));
   }
 }
 
@@ -190,6 +200,30 @@ function registeredWorktrees(repo: Repo): string[] {
     .split("\n")
     .filter((line) => line.startsWith("worktree "))
     .map((line) => canonicalOrResolved(line.slice("worktree ".length)));
+}
+
+/** The git folder, in this repository's, of the worktree at `worktree`, by its `gitdir` file. */
+function registeredGitFolder(repo: Repo, worktree: string): string | null {
+  const folders = join(repo.commonDir, "worktrees");
+  if (kind(folders) !== "folder") {
+    return null;
+  }
+  for (const id of readdirSync(folders)) {
+    const admin = join(folders, id);
+    const gitdir = join(admin, "gitdir");
+    if (kind(admin) === "folder" && kind(gitdir) === "other") {
+      const listed = dirname(readFileSync(gitdir, "utf8").trim());
+      if (canonicalOrResolved(listed) === worktree) {
+        return admin;
+      }
+    }
+  }
+  return null;
+}
+
+function holdsMarker(admin: string, marker: string): boolean {
+  const file = join(admin, MARKER_FILE);
+  return kind(file) === "other" && readFileSync(file, "utf8") === marker;
 }
 
 /** The git folder a linked worktree's `.git` file points to, or null. */
@@ -235,8 +269,7 @@ function ownershipProblem(repo: Repo, entry: WorktreeEntry): string | null {
   if (!isInside(canonicalOrResolved(admin), join(repo.commonDir, "worktrees"))) {
     return `its git folder ${admin} is not a worktree of this repository`;
   }
-  const marker = join(admin, MARKER_FILE);
-  if (!existsSync(marker) || readFileSync(marker, "utf8") !== entry.marker) {
+  if (!holdsMarker(admin, entry.marker)) {
     return "its marker does not match molabel's record";
   }
   const registered = registeredWorktrees(repo);
@@ -259,20 +292,34 @@ function requireOwned(repo: Repo, entry: WorktreeEntry): void {
   }
 }
 
-/** Removes git's registration of a worktree whose folder is gone, and only that one. */
-function forgetRegistration(repo: Repo, folder: string): void {
+/**
+ * Removes git's registration of the missing worktree an entry records, and only that one, or
+ * returns why it removed nothing. Git takes the last names of a path as a worktree's, so a
+ * relative or short path could name someone else's. So the path must be absolute and named
+ * for the ref, git must list a worktree at exactly that path, and that worktree's git folder
+ * must hold the record's marker.
+ */
+function forgetRegistration(repo: Repo, entry: WorktreeEntry): string | null {
+  const folder = entry.path;
+  if (!isAbsolute(folder)) {
+    return "it is not an absolute path";
+  }
+  if (basename(folder) !== worktreeName(entry.ref)) {
+    return `the record names it for ${entry.ref}, whose folder name is ${worktreeName(entry.ref)}`;
+  }
   if (kind(folder) !== "missing") {
     throw new WorktreeError(`${folder} came back while molabel was forgetting it`);
   }
-  // Git matches the path itself, so a short or differently spelled path still finds it. Its
-  // message is read in English.
-  try {
-    git(["worktree", "remove", "--force", folder], repo.root, { ...process.env, LC_ALL: "C" });
-  } catch (error) {
-    if (!(error instanceof GitError && /is not a working tree/.test(error.message))) {
-      throw error;
-    }
+  const wanted = canonicalOrResolved(folder);
+  if (!registeredWorktrees(repo).slice(1).includes(wanted)) {
+    return "git lists no worktree at exactly that path";
   }
+  const admin = registeredGitFolder(repo, wanted);
+  if (admin === null || !holdsMarker(admin, entry.marker)) {
+    return "the worktree git lists there does not hold molabel's marker";
+  }
+  git(["worktree", "remove", "--force", folder], repo.root);
+  return null;
 }
 
 /**
@@ -310,18 +357,75 @@ export function removeLink(path: string): boolean {
 }
 
 /**
- * Removes every link the record lists in the worktree, whatever the config says now. Anything
- * at those paths that is not a link is left alone.
+ * Removes every link the record lists in the worktree, whatever the config says now, and
+ * returns what it left alone. Call it only on a worktree that passed `requireOwned`. A
+ * recorded path is used only when `link` in the config would accept it, and anything at it
+ * that is not a link is left alone.
  */
-function removeRecordedLinks(store: string, record: WorktreeRecord, entry: WorktreeEntry): void {
+function removeRecordedLinks(
+  store: string,
+  record: WorktreeRecord,
+  entry: WorktreeEntry,
+): string[] {
+  const left: string[] = [];
   for (const link of entry.links) {
+    const problem = projectPathProblem(link);
+    if (problem !== null) {
+      left.push(
+        `the record lists ${JSON.stringify(link)} as a link, which molabel left alone: ${problem}`,
+      );
+      continue;
+    }
     const path = pathInWorktree(entry.path, link, false);
-    if (path !== null) {
-      removeLink(path);
+    if (path !== null && !removeLink(path) && kind(path) !== "missing") {
+      left.push(`the record lists ${path} as a link, but it is not one, so molabel left it alone`);
     }
   }
   entry.links = [];
   writeRecord(store, record);
+  return left;
+}
+
+/**
+ * Stops when a `link` path, or a folder above it in the worktree, is a link the record does
+ * not list, since an install would write through it. Call it after the recorded links are
+ * removed, so every link left is one molabel did not make.
+ */
+function refuseUnrecordedLinks(worktree: string, links: readonly string[]): void {
+  for (const link of links) {
+    let current = worktree;
+    for (const part of link.split(/[\\/]/).filter((name) => name !== "" && name !== ".")) {
+      current = join(current, part);
+      const found = kind(current);
+      if (found === "link") {
+        throw new WorktreeError(
+          `${current} in the worktree is a link molabel did not make, so it neither links nor runs setup there. Remove it, then run again.`,
+        );
+      }
+      if (found !== "folder") {
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Why the ref's project folder cannot be used, or null. Each folder of the prefix must be a
+ * real folder in the worktree, not a link, so nothing runs outside it.
+ */
+function projectFolderProblem(folder: string, prefix: string, ref: string): string | null {
+  let current = folder;
+  for (const part of prefix.split("/").filter((name) => name !== "")) {
+    current = join(current, part);
+    const found = kind(current);
+    if (found === "missing") {
+      return `${ref} has no ${prefix} folder, where the project is`;
+    }
+    if (found !== "folder") {
+      return `${current} in the worktree of ${ref} is ${found === "link" ? "a link" : "a file"}, not the project's folder, so molabel runs nothing there`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -380,44 +484,62 @@ export interface Worktree {
   readonly dependencies: Dependencies;
   /** Why linking was given up for `setup`, when it was. */
   readonly linkProblem: string | null;
+  /** Why the ref's trials cannot run, when the ref has no usable project folder. */
+  readonly projectProblem: string | null;
+  /** What molabel found and left alone, such as a recorded link that is not a link. */
+  readonly notes: readonly string[];
 }
 
 /** Makes the project's folder in the worktrees home, a real folder outside the repository. */
 function worktreesFolder(repo: Repo, project: string, home: string): string {
-  mkdirSync(home, { recursive: true });
   const base = projectWorktrees(home, project);
+  // Before anything is made, and again after, in case a folder on the way is a link.
+  const refuseInside = (real: string): void => {
+    for (const inside of [canonicalPath(repo.root), repo.commonDir]) {
+      if (isInside(real, inside)) {
+        throw new WorktreeError(
+          `worktrees must be kept outside the repository, but ${base} is in ${inside}. Set ${WORKTREES_ENV} to a folder outside it.`,
+        );
+      }
+    }
+  };
+  refuseInside(canonicalOrResolved(base));
+  mkdirSync(home, { recursive: true });
   if (kind(base) === "missing") {
     mkdirSync(base);
   }
   if (kind(base) !== "folder") {
     throw new WorktreeError(`${base} is not a folder molabel can keep worktrees in`);
   }
-  const real = canonicalPath(base);
-  for (const inside of [canonicalPath(repo.root), repo.commonDir]) {
-    if (isInside(real, inside)) {
-      throw new WorktreeError(
-        `worktrees must be kept outside the repository, but ${base} is in ${inside}. Set ${WORKTREES_ENV} to a folder outside it.`,
-      );
-    }
-  }
+  refuseInside(canonicalPath(base));
   return base;
 }
 
 /**
  * Removes a worktree the record names, after every ownership check: its recorded links first,
  * then its folder, which `rmSync` deletes without following a link, then git's registration
- * of it alone. A folder already gone only loses its registration.
+ * of it alone. A folder already gone only loses its registration. Returns null, or why git's
+ * registration was left, when it could not be shown to be molabel's. The entry leaves the
+ * record either way, since it names nothing molabel may touch.
  */
-function removeWorktree(repo: Repo, store: string, record: WorktreeRecord, name: string): void {
+function removeWorktree(
+  repo: Repo,
+  store: string,
+  record: WorktreeRecord,
+  name: string,
+): string | null {
   const entry = record.get(name) as WorktreeEntry;
-  if (kind(entry.path) !== "missing") {
+  if (isAbsolute(entry.path) && kind(entry.path) !== "missing") {
     requireOwned(repo, entry);
     removeRecordedLinks(store, record, entry);
     rmSync(entry.path, { recursive: true, force: true });
   }
-  forgetRegistration(repo, entry.path);
+  const problem = forgetRegistration(repo, entry);
   record.delete(name);
   writeRecord(store, record);
+  return problem === null
+    ? null
+    : `${entry.path}: molabel removed nothing from git, as ${problem}, and dropped it from its record`;
 }
 
 /**
@@ -450,10 +572,14 @@ export async function prepareWorktree(options: {
   const name = worktreeName(ref);
   const folder = join(base, name);
 
+  const notes: string[] = [];
   let entry = record.get(name);
   // Gone, or made where the worktrees home was before: removed, and made again here.
   if (entry !== undefined && (kind(entry.path) === "missing" || resolve(entry.path) !== folder)) {
-    removeWorktree(repo, store, record, name);
+    const left = removeWorktree(repo, store, record, name);
+    if (left !== null) {
+      notes.push(left);
+    }
     entry = undefined;
   }
   const made = entry === undefined;
@@ -463,7 +589,6 @@ export async function prepareWorktree(options: {
         `${folder} is there already, but molabel has no record of making it, so it is left alone. If it is not yours, delete it yourself, then run again.`,
       );
     }
-    forgetRegistration(repo, folder);
     entry = {
       ref,
       path: folder,
@@ -479,14 +604,31 @@ export async function prepareWorktree(options: {
     if (admin === null) {
       throw new GitError(`git worktree add made ${folder} with no .git file`);
     }
-    writeFileSync(join(admin, MARKER_FILE), entry.marker);
+    writeFileSync(join(admin, MARKER_FILE), entry.marker, { flag: "wx" });
   }
   requireOwned(repo, entry);
-  removeRecordedLinks(store, record, entry);
+  notes.push(...removeRecordedLinks(store, record, entry));
   if (!made) {
     git(["checkout", "--detach", "--force", "-q", options.commit], folder);
   }
   const worktreeProject = join(folder, repo.prefix);
+  const projectProblem = projectFolderProblem(folder, repo.prefix, ref);
+  const result = (dependencies: Dependencies, linkProblem: string | null): Worktree => ({
+    folder,
+    project: worktreeProject,
+    made,
+    dependencies,
+    linkProblem,
+    projectProblem,
+    notes,
+  });
+  if (projectProblem !== null) {
+    return result({ how: "none" }, null);
+  }
+  refuseUnrecordedLinks(
+    folder,
+    link.map((path) => `${repo.prefix}${path}`),
+  );
 
   const lock = lockState(worktreeProject);
   let linkProblem: string | null = null;
@@ -505,13 +647,7 @@ export async function prepareWorktree(options: {
         entry.lock = lock;
         entry.setup = null;
         writeRecord(store, record);
-        return {
-          folder,
-          project: worktreeProject,
-          made,
-          dependencies: { how: "linked", folders: link },
-          linkProblem,
-        };
+        return result({ how: "linked", folders: link }, null);
       } catch (error) {
         if (error instanceof WorktreeError) {
           throw error;
@@ -520,20 +656,14 @@ export async function prepareWorktree(options: {
       }
     }
     // Before setup runs: an install through a link would change the main checkout.
-    removeRecordedLinks(store, record, entry);
+    notes.push(...removeRecordedLinks(store, record, entry));
   }
   if (options.setup === null) {
-    return { folder, project: worktreeProject, made, dependencies: { how: "none" }, linkProblem };
+    return result({ how: "none" }, linkProblem);
   }
   const setup = canonicalJson(options.setup);
   if (entry.setup === setup && entry.lock === lock) {
-    return {
-      folder,
-      project: worktreeProject,
-      made,
-      dependencies: { how: "set up already" },
-      linkProblem,
-    };
+    return result({ how: "set up already" }, linkProblem);
   }
   entry.setup = null;
   writeRecord(store, record);
@@ -556,13 +686,7 @@ export async function prepareWorktree(options: {
   entry.lock = lock;
   entry.setup = setup;
   writeRecord(store, record);
-  return {
-    folder,
-    project: worktreeProject,
-    made,
-    dependencies: { how: "setup ran" },
-    linkProblem,
-  };
+  return result({ how: "setup ran" }, linkProblem);
 }
 
 /** What `removeWorktrees` did. */
@@ -590,8 +714,12 @@ export function removeWorktrees(options: {
   const left: string[] = [];
   for (const [name, entry] of [...record]) {
     try {
-      removeWorktree(repo, store, record, name);
-      removed.push(entry.path);
+      const problem = removeWorktree(repo, store, record, name);
+      if (problem === null) {
+        removed.push(entry.path);
+      } else {
+        left.push(problem);
+      }
     } catch (error) {
       if (!(error instanceof WorktreeError)) {
         throw error;

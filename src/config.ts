@@ -425,10 +425,32 @@ export function loadConfig(project: string): Config {
 }
 
 /**
- * A list of paths strictly inside the project folder. Either separator counts, since Windows
- * reads both. A name is compared as Windows reads it, without trailing dots and spaces and
+ * Why `path` is not a path strictly inside a folder, or null when it is. Either separator
+ * counts, since Windows reads both. Each name is checked whole, so "..cache" is a name and
+ * ".." is not. A name is compared as Windows reads it, without trailing dots and spaces and
  * in any case, so ".GIT." is ".git".
  */
+export function projectPathProblem(path: string): string | null {
+  const parts = path.split(/[\\/]/).filter((part) => part !== "" && part !== ".");
+  if (
+    parts.length === 0 ||
+    isAbsolute(path) ||
+    win32.isAbsolute(path) ||
+    parts.some((part) => /^\.\.+$/.test(part) || part.includes(":"))
+  ) {
+    return "each must be a path inside the project folder";
+  }
+  const names = parts.map((part) => part.replace(/[. ]+$/, "").toLowerCase());
+  if (names.includes(".git")) {
+    return "a .git folder belongs to git";
+  }
+  if (names[0] === STORE_FOLDER) {
+    return `${STORE_FOLDER} is molabel's own folder`;
+  }
+  return null;
+}
+
+/** A list of paths strictly inside the project folder, by `projectPathProblem`. */
 function projectPaths(
   value: TomlValue | undefined,
   fail: (detail: string) => never,
@@ -436,21 +458,9 @@ function projectPaths(
 ): string[] {
   const paths = stringList(value ?? [], fail, name);
   for (const path of paths) {
-    const parts = path.split(/[\\/]/).filter((part) => part !== "" && part !== ".");
-    if (
-      parts.length === 0 ||
-      isAbsolute(path) ||
-      win32.isAbsolute(path) ||
-      parts.some((part) => /^\.\.+$/.test(part) || part.includes(":"))
-    ) {
-      fail(`${name} holds ${JSON.stringify(path)}; each must be a path inside the project folder`);
-    }
-    const names = parts.map((part) => part.replace(/[. ]+$/, "").toLowerCase());
-    if (names.includes(".git")) {
-      fail(`${name} holds ${JSON.stringify(path)}; a .git folder belongs to git`);
-    }
-    if (names[0] === STORE_FOLDER) {
-      fail(`${name} holds ${JSON.stringify(path)}; ${STORE_FOLDER} is molabel's own folder`);
+    const problem = projectPathProblem(path);
+    if (problem !== null) {
+      fail(`${name} holds ${JSON.stringify(path)}; ${problem}`);
     }
   }
   return paths;

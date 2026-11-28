@@ -315,3 +315,41 @@ writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "x");
     },
   );
 });
+
+// Review 2, H. A ref without the project's folder: its trials fail with the reason and its
+// command never starts, whether or not the command names {project}.
+test("a place that cannot run fails every trial with its reason and runs nothing", async () => {
+  await withProject(
+    {
+      "molabel.toml": configText({ run: [process.execPath, "{project}/agent.mjs"] }),
+      "cases.jsonl": CASES_TEXT,
+      "agent.mjs": `import { appendFileSync } from "node:fs";\nappendFileSync(new URL("./ran", import.meta.url), "x");\n${WRITE_ANSWER}`,
+    },
+    async (directory) => {
+      const store = new Store(join(directory, ".molabel"));
+      try {
+        const config = loadConfig(directory);
+        const plan = makePlan(config, [], { heldOut: false, discarded: new Set() });
+        const ran = await runPlan(
+          plan,
+          config,
+          () => ({
+            project: directory,
+            failureNote: "a note",
+            cannotRun: "HEAD has no app/ folder",
+          }),
+          store,
+        );
+        assert.equal(ran.failed, plan.tasks.length);
+        for (const { record } of store.list("trial")) {
+          assert.equal(record.status, "failed");
+          assert.equal(record.reason, "HEAD has no app/ folder (a note)");
+        }
+        assert.equal(store.list("output").length, 0);
+        assert.ok(!readdirSync(directory).includes("ran"), "the command never started");
+      } finally {
+        store.close();
+      }
+    },
+  );
+});

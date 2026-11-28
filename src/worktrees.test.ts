@@ -7,13 +7,14 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { takeRunLock } from "./lock.ts";
 import { findRepo, type Repo, resolveRef } from "./variants.ts";
@@ -110,7 +111,7 @@ function sentinelFolder(path: string): string {
 
 function isInside(child: string, parent: string): boolean {
   const path = relative(parent, child);
-  return !path.startsWith("..") && path !== child;
+  return !isAbsolute(path) && path.split(sep)[0] !== "..";
 }
 
 test("the worktrees home is the per-user cache folder, or the override", () => {
@@ -454,5 +455,214 @@ test("setup runs when the lockfiles differ or linking fails, and again when they
       unlinkable.linkProblem ?? "",
       /linking failed: the main checkout has no node_modules/,
     );
+  });
+});
+
+/** Rewrites the record by hand, as a stale or mistaken record would read. */
+function editRecord(store: string, edit: (worktrees: Record<string, unknown>) => void): void {
+  const file = join(store, RECORD_FILE);
+  const record = existsSync(file)
+    ? JSON.parse(readFileSync(file, "utf8"))
+    : { v: 1, worktrees: {} as Record<string, unknown> };
+  edit(record.worktrees);
+  writeFileSync(file, JSON.stringify(record));
+}
+
+function entry(path: string, links: string[] = []) {
+  return { ref: "HEAD", path, marker: "not molabel's", links, lock: null, setup: null };
+}
+
+/** The worktrees git lists, with "/" as the separator and a "\n" after each. */
+function listed(root: string): string {
+  return git(root, "worktree", "list", "--porcelain").replaceAll("\\", "/");
+}
+
+// Review 2, A. Before the fix, git took the relative path for the last names of the user's
+// worktree and removed its registration, and removed the user's registration at the recorded
+// path, which does not hold molabel's marker.
+test("clean and remaking forget no registration that is not exactly molabel's", async () => {
+  await sandbox(async ({ box, root, store, prepare, clean }) => {
+    const name = worktreeName("HEAD");
+    const theirs = join(box, "their worktree");
+    const lookalike = join(box, "theirs", name);
+    const prefix = join(box, name.slice(0, 6));
+    for (const path of [theirs, lookalike, prefix]) {
+      git(root, "worktree", "add", "-q", "--detach", path, "HEAD");
+      rmSync(path, { recursive: true, force: true });
+    }
+    const all = ["/their worktree\n", `/theirs/${name}\n`, `/${name.slice(0, 6)}\n`];
+    editRecord(store, (worktrees) => {
+      worktrees.relative = entry("their worktree");
+      worktrees.lookalike = entry(lookalike);
+      worktrees.longer = entry(join(box, name));
+    });
+    const cleaned = clean();
+    assert.deepEqual(cleaned.removed, []);
+    assert.equal(cleaned.left.length, 3);
+    for (const left of cleaned.left) {
+      assert.match(left, /molabel removed nothing from git/);
+    }
+    for (const path of all) {
+      assert.ok(listed(root).includes(path), `${path} is still registered`);
+    }
+
+    // Remaking a worktree whose record names the user's path.
+    editRecord(store, (worktrees) => {
+      worktrees[name] = entry(lookalike);
+    });
+    const made = await prepare();
+    assert.equal(made.made, true);
+    assert.match(made.notes.join("\n"), /does not hold molabel's marker/);
+    for (const path of all) {
+      assert.ok(listed(root).includes(path), `${path} is still registered`);
+    }
+  });
+});
+
+// Review 2, B. Before the fix, linking gave up on the link in the way, and setup wrote through
+// it into <box>/outside.
+test("setup does not run where a link path is a link molabel did not make", async () => {
+  await sandbox(async ({ box, root, prepare }) => {
+    mkdirSync(join(root, "node_modules"));
+    const runs = join(box, "setup-runs");
+    const setup = [
+      process.execPath,
+      "-e",
+      `const fs = require("fs"); fs.mkdirSync("node_modules", { recursive: true }); fs.writeFileSync("node_modules/installed", "1"); fs.appendFileSync(${JSON.stringify(runs)}, "x");`,
+    ];
+    const first = await prepare();
+    const sentinel = sentinelFolder(join(box, "outside"));
+    symlinkSync(join(box, "outside"), join(first.project, "node_modules"), LINK);
+    for (const link of [["node_modules"], []]) {
+      await assert.rejects(
+        prepare({ setup, link: link.length > 0 ? link : ["node_modules/sub"] }),
+        /node_modules in the worktree is a link molabel did not make/,
+      );
+    }
+    assert.equal(existsSync(runs), false, "setup did not run");
+    assert.deepEqual(readdirSync(join(box, "outside")), ["sentinel"]);
+    assert.equal(readFileSync(sentinel, "utf8"), "keep me");
+  });
+});
+
+// Review 2, C. Before the fix, the recorded "../their link" was unlinked outside the worktree.
+test("a recorded link is removed only inside the worktree, and only if it is a link", async () => {
+  await sandbox(async ({ box, store, prepare }) => {
+    const made = await prepare();
+    const kept = sentinelFolder(join(made.project, "kept"));
+    const target = sentinelFolder(join(box, "target"));
+    const theirs = join(dirname(made.folder), "their link");
+    symlinkSync(join(box, "target"), theirs, LINK);
+    editRecord(store, (worktrees) => {
+      const own = worktrees[worktreeName("HEAD")] as { links: string[] };
+      own.links = ["kept", "../their link", ".git", "..cache"];
+    });
+    const again = await prepare();
+    assert.ok(lstatSync(theirs).isSymbolicLink(), "the link outside the worktree is still there");
+    assert.equal(readFileSync(kept, "utf8"), "keep me");
+    assert.equal(readFileSync(target, "utf8"), "keep me");
+    const notes = again.notes.join("\n");
+    assert.match(notes, /kept as a link, but it is not one, so molabel left it alone/);
+    assert.match(notes, /"\.\.\/their link" as a link, which molabel left alone/);
+    assert.match(notes, /"\.git" as a link, which molabel left alone/);
+    assert.doesNotMatch(notes, /\.\.cache/, "a name that begins with two dots is a name");
+  });
+});
+
+// Review 2, D and E. Before the fix, <repo>/..cache was taken to be outside the repository,
+// because its path from the repository begins with two dots, and the worktree was made there.
+test("a worktrees home in the repository is refused, however it is spelled", async () => {
+  await sandbox(async ({ box, root, prepare }) => {
+    for (const home of [
+      join(root, "..cache"),
+      root,
+      `${root}${sep}sub${sep}..${sep}cache`,
+      `${root}${sep}..${sep}repo${sep}x`,
+    ]) {
+      await assert.rejects(
+        prepare({ home }),
+        /worktrees must be kept outside the repository/,
+        home,
+      );
+    }
+    for (const made of ["..cache", "cache", "x", "sub"]) {
+      assert.equal(existsSync(join(root, made)), false, `nothing was made at ${made}`);
+    }
+    const beside = await prepare({ home: join(box, "..cache") });
+    assert.ok(
+      isInside(beside.folder, join(box, "..cache")),
+      "a home named ..cache outside is fine",
+    );
+  });
+});
+
+// Review 2, F. Before the fix, worktrees.json was written into <box>/elsewhere.
+test("a store folder that is a link is refused before anything is written through it", async () => {
+  await sandbox(async ({ box, store, prepare, clean }) => {
+    rmSync(store, { recursive: true });
+    mkdirSync(join(box, "elsewhere"));
+    symlinkSync(join(box, "elsewhere"), store, LINK);
+    await assert.rejects(prepare(), /\.molabel is a link/);
+    assert.throws(() => clean(), /\.molabel is a link/);
+    assert.deepEqual(readdirSync(join(box, "elsewhere")), []);
+  });
+});
+
+// Review 2, G. Before the fix, the record was written over the file in the way.
+test("the record is never written over a file at its temporary name", async () => {
+  await sandbox(async ({ store, prepare }) => {
+    const temporary = join(store, `${RECORD_FILE}.${process.pid}.tmp`);
+    writeFileSync(temporary, "mine");
+    await assert.rejects(prepare(), /is there already, so molabel will not write it/);
+    assert.equal(readFileSync(temporary, "utf8"), "mine");
+  });
+});
+
+// Review 2, H. Before the fix, setup ran in <worktree>/app at a ref with no app folder, and at
+// one where app is a link, through it.
+test("at a ref without the project's folder, or where it is a link, nothing runs", async () => {
+  await sandbox(async ({ box, root, home }) => {
+    const one = resolveRef(findRepo(root) as Repo, "HEAD").commit;
+    mkdirSync(join(root, "app"));
+    writeFileSync(join(root, "app", "agent.mjs"), "");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "two");
+    // Three has app as a link to ../outside, made in git alone, so no link is needed on disk.
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: root,
+      input: "../outside",
+      encoding: "utf8",
+    }).trim();
+    const entries = git(root, "ls-tree", "HEAD")
+      .split("\n")
+      .filter((line) => line !== "" && !line.endsWith("\tapp"));
+    const tree = execFileSync("git", ["mktree"], {
+      cwd: root,
+      input: `${[...entries, `120000 blob ${blob}\tapp`].join("\n")}\n`,
+      encoding: "utf8",
+    }).trim();
+    const three = git(root, "commit-tree", tree, "-p", "HEAD", "-m", "three").trim();
+
+    const project = join(root, "app");
+    const repo = findRepo(project) as Repo;
+    assert.equal(repo.prefix, "app/");
+    const store = join(project, ".molabel");
+    takeRunLock(store).release();
+    const sentinel = sentinelFolder(join(projectWorktrees(home, project), "outside"));
+    const runs = join(box, "setup-runs");
+    const setup = [
+      process.execPath,
+      "-e",
+      `require("fs").writeFileSync("installed", "1"); require("fs").appendFileSync(${JSON.stringify(runs)}, "x");`,
+    ];
+    const at = (ref: string, commit: string) =>
+      prepareWorktree({ repo, project, store, home, ref, commit, setup, link: [] });
+
+    const missing = await at("one", one);
+    assert.equal(missing.projectProblem, "one has no app/ folder, where the project is");
+    const linked = await at("three", three);
+    assert.match(linked.projectProblem ?? "", /app in the worktree of three is a (link|file), not/);
+    assert.equal(existsSync(runs), false, "setup did not run");
+    assert.deepEqual(readdirSync(dirname(sentinel)), ["sentinel"]);
   });
 });
