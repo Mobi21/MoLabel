@@ -70,7 +70,11 @@ function answers(directory: string): Record<string, Record<string, string>> {
     const found: Record<string, Record<string, string>> = {};
     for (const check of config.checks) {
       const byCase: Record<string, string> = {};
-      for (const { trial, case: testCase } of gradedTrials(config, store.list("trial"))) {
+      for (const { trial, case: testCase } of gradedTrials(
+        config,
+        store.list("trial"),
+        new Set(),
+      )) {
         const value = store.get("verdict", wantedVerdict(check, trial, testCase).key)?.record.value;
         byCase[testCase.record.id] =
           value === undefined

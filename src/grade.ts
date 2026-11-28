@@ -9,7 +9,7 @@ import {
   OWN_MEASUREMENT,
   PROJECT_PLACEHOLDER,
 } from "./config.ts";
-import { finishedTrials } from "./plan.ts";
+import { discardedTrials, finishedTrials } from "./plan.ts";
 import {
   canonicalJson,
   evaluationHash,
@@ -253,17 +253,22 @@ export interface GradeSummary {
 
 /**
  * The trials grading looks at: for each variant, case and repeat in the config, the attempt
- * that finished under the current evaluation settings. Held-out cases are included: they have
- * trials only if a run included them.
+ * that finished under the current evaluation settings and is not discarded. Held-out cases are
+ * included: they have trials only if a run included them.
  */
 export function gradedTrials(
   config: Config,
   trials: readonly Stored<"trial">[],
+  discarded: ReadonlySet<Hash>,
 ): { trial: Stored<"trial">; case: Case; variant: string }[] {
   const cases = new Map(config.cases.map((entry) => [entry.key, entry]));
   const variants = new Map(config.variants.map((variant) => [variant.key, variant.name]));
   const found = [];
-  for (const entry of finishedTrials(trials, evaluationHash(config.evaluation)).values()) {
+  for (const entry of finishedTrials(
+    trials,
+    evaluationHash(config.evaluation),
+    discarded,
+  ).values()) {
     const testCase = cases.get(entry.record.case);
     const variant = variants.get(entry.record.variant);
     if (testCase !== undefined && variant !== undefined && entry.record.n <= config.trials) {
@@ -297,7 +302,11 @@ export async function grade(
   // Trials with the same output and key want the same verdict. It is answered once, and
   // this counts the checks on trials it answers.
   const queued = new Map<Hash, number>();
-  for (const { trial, case: testCase, variant } of gradedTrials(config, store.list("trial"))) {
+  for (const { trial, case: testCase, variant } of gradedTrials(
+    config,
+    store.list("trial"),
+    discardedTrials(store),
+  )) {
     const wanted: Wanted[] = [];
     for (const check of config.checks) {
       const verdict = wantedVerdict(check, trial, testCase);

@@ -302,3 +302,40 @@ test("records stored before the decision kind existed still load", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("records stored before the discard kind existed still load", () => {
+  const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
+  try {
+    // Rows as the store wrote them before "discard" was added, with a look that names no
+    // evaluation, as looks were stored before PR5.
+    const db = new DatabaseSync(join(directory, "store.db"));
+    db.exec(
+      "create table record (seq integer primary key autoincrement, kind text not null, key text not null, body text not null, unique (kind, key))",
+    );
+    const insert = db.prepare("insert into record (kind, key, body) values (?, ?, ?)");
+    const old = SAMPLES.filter(
+      (sample) => sample.kind !== "discard" && sample.kind !== "output",
+    ).map((sample) => {
+      if (sample.kind !== "decision") {
+        return sample;
+      }
+      const { evaluation: _, ...before } = sample;
+      return before;
+    });
+    for (const sample of old) {
+      insert.run(sample.kind, keyOf(sample), JSON.stringify(sample));
+    }
+    db.close();
+    const store = new Store(directory);
+    for (const sample of old) {
+      assert.deepEqual(store.get(sample.kind, keyOf(sample))?.record, sample);
+    }
+    assert.deepEqual(store.list("discard"), []);
+    const discard = SAMPLES.find((sample) => sample.kind === "discard");
+    assert.ok(discard);
+    assert.equal(store.commit({ records: [discard] }).written, 1);
+    store.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,6 @@
 import { type Case, type Check, type Config, OWN_MEASUREMENT, type Variant } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
-import { finishedTrials, makePlan, trialSlot } from "./plan.ts";
+import { discardedTrials, finishedTrials, makePlan, trialSlot } from "./plan.ts";
 import {
   type DecisionRecord,
   type EvaluationSettings,
@@ -199,13 +199,14 @@ export function makeReport(
   options: { readonly heldOut: boolean },
 ): Report {
   const trials = store?.list("trial") ?? [];
+  const discarded = discardedTrials(store);
   const plan = makePlan(
     config,
     trials.map((entry) => entry.record),
-    options,
+    { heldOut: options.heldOut, discarded },
   );
   const saved = store?.get("plan", plan.key);
-  const finished = finishedTrials(trials, plan.evaluation);
+  const finished = finishedTrials(trials, plan.evaluation, discarded);
   const verdicts = new Map((store?.list("verdict") ?? []).map((entry) => [entry.key, entry]));
   const cases = new Map(plan.cases.map((entry) => [entry.key, entry]));
 
@@ -304,8 +305,13 @@ export function makeReport(
     // this grader.
     const comparison = (record: DecisionRecord): boolean =>
       record.check === check.key && record.left === left.key && record.right === right.key;
+    // A look stored before looks named their trials' evaluation ran under runner protocol 1.
+    const legacyEvaluation = evaluationHash(saved.record.evaluation, 1);
     const thisLook = (record: DecisionRecord): boolean =>
-      record.plan === saved.key && record.grader === check.graderKey && comparison(record);
+      record.plan === saved.key &&
+      record.grader === check.graderKey &&
+      (record.evaluation ?? legacyEvaluation) === plan.evaluation &&
+      comparison(record);
     // A finished plan's look is decided from its stored evidence when there is some, so every
     // claim on this comparison reads one look, whatever order the claims come in.
     const look = planFinished ? stored.find(thisLook) : undefined;
@@ -320,6 +326,7 @@ export function makeReport(
         grader: check.graderKey,
         left: left.key,
         right: right.key,
+        evaluation: plan.evaluation,
         evidence,
       });
     }

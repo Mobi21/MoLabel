@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { EXIT_OK, EXIT_USAGE, runCli } from "./cli.ts";
+import { projectWorktrees, WORKTREES_ENV } from "./worktrees.ts";
+
+// Every worktree these tests make goes here, never to the user's cache.
+const HOME = mkdtempSync(join(tmpdir(), "molabel-compare-home-"));
+process.env[WORKTREES_ENV] = HOME;
+after(() => rmSync(HOME, { recursive: true, force: true }));
+
+const CONFIG = [
+  `run = [${JSON.stringify(process.execPath)}, "{project}/agent.mjs"]`,
+  'cases = "cases.jsonl"',
+  'stages = ["answer"]',
+  "",
+  "[variants.careful]",
+  "carry = true",
+  "",
+  "[checks.ok]",
+  'stage = "answer"',
+  'type = "equals"',
+  'value = "1"',
+].join("\n");
+
+const AGENT = `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "1");
+`;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@molabel.invalid", ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+/** A committed project in `<box>/project`; everything a test makes stays in `box`. */
+async function withCommitted<T>(use: (box: string, project: string) => Promise<T>): Promise<T> {
+  const box = mkdtempSync(join(tmpdir(), "molabel sandbox "));
+  try {
+    const project = join(box, "project");
+    mkdirSync(project);
+    writeFileSync(join(project, "molabel.toml"), CONFIG);
+    writeFileSync(join(project, "cases.jsonl"), '{"id":"c1","input":"1"}\n');
+    writeFileSync(join(project, "agent.mjs"), AGENT);
+    git(project, "init", "-q");
+    git(project, "config", "commit.gpgsign", "false");
+    git(project, "add", "-A");
+    git(project, "commit", "-q", "-m", "one");
+    return await use(box, project);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+}
+
+// Finding 6. Before the fix, `compare --json` printed the prose line here.
+test("compare --json on identical trees prints JSON naming both trees and no trials", async () => {
+  await withCommitted(async (_box, project) => {
+    const result = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    assert.equal(result.exitCode, EXIT_OK, result.stderr);
+    const facts = JSON.parse(result.stdout);
+    const head = git(project, "rev-parse", "HEAD^{tree}").trim();
+    assert.deepEqual(facts.trees, { working: head, ref: head });
+    assert.equal(facts.identical, true);
+    assert.deepEqual(facts.ran, { working: 0, ref: 0 });
+    const text = await runCli(["compare", "HEAD"], { cwd: project });
+    assert.match(text.stdout, /same files as HEAD, so there is nothing to compare/);
+  });
+});
+
+// Finding 5. Before the fix, the edit inside the submodule did not change the tree, so
+// compare HEAD said there was nothing to compare and the changed code never ran.
+test("compare refuses a repository with an initialized submodule or a nested repository", async () => {
+  await withCommitted(async (box, project) => {
+    const origin = join(box, "tool origin");
+    mkdirSync(origin);
+    git(origin, "init", "-q");
+    writeFileSync(join(origin, "tool.mjs"), "1;\n");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "tool");
+    git(
+      project,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      pathToFileURL(origin).href,
+      "tool",
+    );
+    git(project, "commit", "-q", "-m", "add the tool");
+    writeFileSync(join(project, "tool", "tool.mjs"), "an edit inside the submodule;\n");
+
+    const refused = await runCli(["compare", "HEAD"], { cwd: project });
+    assert.equal(refused.exitCode, EXIT_USAGE);
+    assert.match(
+      refused.stderr,
+      /initialized submodules \(tool\), which molabel does not support yet/,
+    );
+    assert.equal(existsSync(projectWorktrees(HOME, project)), false, "no worktree was made");
+
+    // run goes on, without a tree, and says why.
+    const run = await runCli(["run"], { cwd: project });
+    assert.equal(run.exitCode, EXIT_OK, run.stderr);
+    assert.match(run.stdout, /initialized submodules \(tool\).*do not make stored trials stale/);
+    assert.equal(JSON.parse((await runCli(["run", "--json"], { cwd: project })).stdout).tree, null);
+
+    // A repository inside the project that is not a submodule hides edits the same way.
+    git(project, "submodule", "deinit", "-q", "--force", "tool");
+    assert.doesNotMatch((await runCli(["run"], { cwd: project })).stdout, /submodules/);
+    const nested = join(project, "nested");
+    mkdirSync(nested);
+    git(nested, "init", "-q");
+    writeFileSync(join(nested, "code.mjs"), "1;\n");
+    git(nested, "add", "-A");
+    git(nested, "commit", "-q", "-m", "nested");
+    const again = await runCli(["compare", "HEAD"], { cwd: project });
+    assert.equal(again.exitCode, EXIT_USAGE);
+    assert.match(again.stderr, /initialized submodules \(nested\)/);
+  });
+});
+
+test("clean removes the worktree compare made and names a folder it did not make", async () => {
+  await withCommitted(async (_box, project) => {
+    writeFileSync(join(project, "agent.mjs"), `${AGENT}// an edit\n`);
+    const compared = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    const folder = JSON.parse(compared.stdout).worktree.folder as string;
+    assert.ok(folder.startsWith(HOME), folder);
+    const unknown = join(projectWorktrees(HOME, project), "not molabel's");
+    mkdirSync(unknown);
+    writeFileSync(join(unknown, "sentinel"), "keep me");
+    const cleaned = await runCli(["clean"], { cwd: project });
+    assert.equal(cleaned.exitCode, EXIT_OK);
+    assert.match(cleaned.stdout, /^Removed 1 worktree: .+\. The store is unchanged\.$/m);
+    assert.match(
+      cleaned.stdout,
+      /Left alone:\n {2}.+not molabel's: molabel has no record of making it/,
+    );
+    assert.deepEqual(readdirSync(unknown), ["sentinel"]);
+  });
+});

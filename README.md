@@ -4,7 +4,7 @@
 
 MoLabel tells you whether a change to your agent system made it better, and how sure that answer is.
 
-This repository was restarted from zero on 28 November 2026. It can run a project's cases, grade the stored outputs with code checks, print each variant's pass rate, and say for each claim whether one variant is better, worse, or whether it cannot tell yet. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
+This repository was restarted from zero on 28 November 2026. It can run a project's cases, grade the stored outputs with code checks, print each variant's pass rate, and say for each claim whether one variant is better, worse, or whether it cannot tell yet. `molabel compare main` runs the same cases on your working tree and on another git ref and tells you whether your change made things better. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run
 
@@ -18,7 +18,31 @@ molabel run --json       the same facts as JSON
 molabel grade            answer the checks the stored trials are missing; runs no trial
 molabel report           each claim's decision, then pass rates and measurement means
 molabel report --held-out  include held-out cases
+molabel compare main     run the cases on the working tree and on main, grade both, decide each check
+molabel clean            remove the git worktrees compare keeps
 ```
+
+## Did my change help?
+
+In a git repository, `molabel compare <ref>` needs no variants in `molabel.toml`, only `run`, `cases`, `stages` and at least one check. It runs the working tree where it is and the ref in a git worktree it keeps outside your repository, in your user cache folder (`%LOCALAPPDATA%\molabel\worktrees` on Windows, `~/Library/Caches/molabel/worktrees` on macOS, `$XDG_CACHE_HOME` or `~/.cache` then `molabel/worktrees` on Linux, or the folder `MOLABEL_WORKTREES` names), runs only the trials not stored yet, grades both sides, and prints for each check whether the working tree is better than the ref, worse, or cannot tell. It exits with code 3 when the working tree is worse. Run it again and nothing reruns; edit a file and only the working tree's trials run. `--variant <name>` runs both sides with that variant's settings.
+
+Both sides use your working tree's cases, checks, run command and stages, so they are always comparable. If the ref's `molabel.toml` would have run it differently, `compare` says so.
+
+A fresh worktree has no installed dependencies. Tell MoLabel how to get them:
+
+```toml
+link = ["node_modules"]   # linked from your checkout while the lockfiles match
+setup = ["npm", "ci"]     # run in the worktree otherwise; on Windows ["cmd", "/c", "npm", "ci"]
+inputs = [".env"]         # ignored files that should still count as part of your code
+```
+
+On Windows a link is a directory junction. Removing it never deletes what it points to. Paths in `link` and `inputs` must stay inside the project, and may not be or lie in `.git` or `.molabel`. If the worktree already has something at a `link` path that MoLabel did not link, it is left alone and `setup` runs instead.
+
+MoLabel only touches worktrees it made. It records them in `.molabel/worktrees.json` and checks each one before it checks out, links, installs or deletes anything there. `molabel clean` removes those worktrees and names any other folder it finds instead of deleting it.
+
+Repositories with initialized submodules are not supported yet: MoLabel cannot see edits inside a submodule, so `compare` refuses, and `run` says that edits do not make stored trials stale.
+
+MoLabel identifies your code by its git tree: tracked files as edited, untracked files that are not ignored, and anything listed in `inputs`. So in a git repository an edit to your files also makes `molabel run` stop reusing old trials, and if your files change while trials run, those trials are thrown out and run again. A file changed and changed back during a run is not noticed. Stores from before this version rerun their trials once in a git repository.
 
 A check is a table in `molabel.toml`:
 
@@ -49,7 +73,7 @@ The run command can report numbers, such as cost, in a stage named by `measureme
 What the runner does not do:
 
 - It does not sandbox the run command. MoLabel never hands the key to the command, but the command is your project's own code and runs with your file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
-- Until a later version adds a hash of your project's files to each variant, editing your project's code does not make stored trials stale. After such an edit, results from before and after it can mix.
+- Outside a git repository it cannot tell when your files change, so results from before and after an edit can mix. `molabel run` says so.
 - Raising the timeout does not retry trials that already used all their attempts.
 
 The earlier labeling workbench is kept under the tag `legacy-2026-11`.
@@ -69,5 +93,7 @@ npm run check:kill
 npm run check:resume
 npm run check:report
 npm run check:decision
+npm run check:compare
 npm run perf:report
+npm run perf:worktree
 ```

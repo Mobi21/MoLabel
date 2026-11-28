@@ -94,6 +94,7 @@ export const SAMPLES: readonly AnyRecord[] = [
     grader: h("2"),
     left: h("d"),
     right: h("7"),
+    evaluation: h("e"),
     evidence: {
       expected: 12,
       paired: 12,
@@ -104,4 +105,5 @@ export const SAMPLES: readonly AnyRecord[] = [
       againstWorse: { estimate: -0.15, low: -0.28, high: -0.02 },
     },
   },
+  { v, kind: "discard", trial: h("8"), reason: "the working tree changed while it ran" },
 ];

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import {
   type CaseRecord,
   type CheckRecord,
@@ -18,6 +18,9 @@ import {
 import { LineError, parseToml, type TomlTable, type TomlValue } from "./toml.ts";
 
 export const CONFIG_FILE = "molabel.toml";
+
+/** The store's folder inside the project. It is never part of a tree hash. */
+export const STORE_FOLDER = ".molabel";
 
 /** Replaced in the run command by the project folder, so the command finds its files. */
 export const PROJECT_PLACEHOLDER = "{project}";
@@ -53,6 +56,9 @@ const TOP_LEVEL_KEYS = new Set([
   "checks",
   "claims",
   "measurements",
+  "inputs",
+  "setup",
+  "link",
 ]);
 const CHECK_KEYS = new Set(["stage", "type", "key", "value", "fields", "command", "timeout"]);
 /** The settings each type of check takes, besides `stage`, `type` and `key`. */
@@ -136,6 +142,12 @@ export interface Config {
   readonly claimsFile: Hash;
   /** The stage in which the run command reports named numbers as a JSON object, if any. */
   readonly measurements: string | null;
+  /** Ignored files and folders, relative to the project, that are part of the tree hash. */
+  readonly inputs: readonly string[];
+  /** The command that installs dependencies in a fresh git worktree, or null. */
+  readonly setup: readonly string[] | null;
+  /** Folders, relative to the project, linked into a worktree from the main checkout. */
+  readonly link: readonly string[];
   readonly evaluation: EvaluationSettings;
 }
 
@@ -309,9 +321,10 @@ export function loadConfig(project: string): Config {
     fail("timeout", "timeout must be a number of seconds above 0");
   }
 
-  const variantsTable = required("variants");
-  if (!isTable(variantsTable) || Object.keys(variantsTable).length === 0) {
-    fail("variants", "variants must have at least one [variants.<name>] table");
+  // Optional: `molabel compare` needs no declared variant.
+  const variantsTable = root.variants ?? {};
+  if (!isTable(variantsTable)) {
+    fail("variants", "variants must hold [variants.<name>] tables");
   }
   const variants: Variant[] = [];
   const bySettings = new Map<Hash, string>();
@@ -377,6 +390,16 @@ export function loadConfig(project: string): Config {
     fail("measurements", "measurements must name a declared stage");
   }
 
+  const inputs = projectPaths(root.inputs, failAt("inputs"), "inputs");
+  const link = projectPaths(root.link, failAt("link"), "link");
+  let setup: string[] | null = null;
+  if (root.setup !== undefined) {
+    setup = stringList(root.setup, failAt("setup"), "setup");
+    if (setup.length === 0 || setup[0] === "") {
+      fail("setup", "setup must name a command");
+    }
+  }
+
   return {
     run,
     stages,
@@ -389,12 +412,72 @@ export function loadConfig(project: string): Config {
     claims: claims.claims,
     claimsFile: claims.hash,
     measurements,
+    inputs,
+    setup,
+    link,
     evaluation: {
       run,
       stages,
       cases: cases.map((entry) => entry.key).sort(),
       checks: checks.map((check) => check.key).sort(),
     },
+  };
+}
+
+/**
+ * Why `path` is not a path strictly inside a folder, or null when it is. Either separator
+ * counts, since Windows reads both. Each name is checked whole, so "..cache" is a name and
+ * ".." is not. A name is compared as Windows reads it, without trailing dots and spaces and
+ * in any case, so ".GIT." is ".git".
+ */
+export function projectPathProblem(path: string): string | null {
+  const parts = path.split(/[\\/]/).filter((part) => part !== "" && part !== ".");
+  if (
+    parts.length === 0 ||
+    isAbsolute(path) ||
+    win32.isAbsolute(path) ||
+    parts.some((part) => /^\.\.+$/.test(part) || part.includes(":"))
+  ) {
+    return "each must be a path inside the project folder";
+  }
+  const names = parts.map((part) => part.replace(/[. ]+$/, "").toLowerCase());
+  if (names.includes(".git")) {
+    return "a .git folder belongs to git";
+  }
+  if (names[0] === STORE_FOLDER) {
+    return `${STORE_FOLDER} is molabel's own folder`;
+  }
+  return null;
+}
+
+/** A list of paths strictly inside the project folder, by `projectPathProblem`. */
+function projectPaths(
+  value: TomlValue | undefined,
+  fail: (detail: string) => never,
+  name: string,
+): string[] {
+  const paths = stringList(value ?? [], fail, name);
+  for (const path of paths) {
+    const problem = projectPathProblem(path);
+    if (problem !== null) {
+      fail(`${name} holds ${JSON.stringify(path)}; ${problem}`);
+    }
+  }
+  return paths;
+}
+
+/**
+ * The config with every variant placed on `tree`, the working tree's hash. Named variants run
+ * in the working tree, so an edit to the project's files gives them new keys and the trials
+ * stored before it stop counting.
+ */
+export function onTree(config: Config, tree: Hash | null): Config {
+  return {
+    ...config,
+    variants: config.variants.map((variant) => {
+      const record: VariantRecord = { ...variant.record, tree };
+      return { name: variant.name, record, key: keyOf(record) };
+    }),
   };
 }
 

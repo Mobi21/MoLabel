@@ -87,7 +87,12 @@ test("a timeout ends the command's whole process tree", async () => {
         try {
           const config = loadConfig(directory);
           const started = Date.now();
-          await runPlan(makePlan(config, [], { heldOut: false }), config, directory, store);
+          await runPlan(
+            makePlan(config, [], { heldOut: false, discarded: new Set() }),
+            config,
+            () => ({ project: directory, failureNote: null }),
+            store,
+          );
           const took = Date.now() - started;
           const trials = store.list("trial").map((entry) => entry.record);
           assert.equal(trials.length, 4);
@@ -126,9 +131,9 @@ test("stopping a run ends every running command's tree and stores none of their 
           const stop = new AbortController();
           const started = Date.now();
           const running = runPlan(
-            makePlan(config, [], { heldOut: false }),
+            makePlan(config, [], { heldOut: false, discarded: new Set() }),
             config,
-            directory,
+            () => ({ project: directory, failureNote: null }),
             store,
             () => {},
             stop.signal,

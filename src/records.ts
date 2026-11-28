@@ -31,13 +31,16 @@ export interface CaseRecord {
   readonly key: Hash | null;
 }
 
-/** One version of the system under test. */
+/** One version of the system under test: the settings it runs with, in the files it runs on. */
 export interface VariantRecord {
   readonly v: number;
   readonly kind: "variant";
   readonly name: string;
   readonly settings: Json;
-  /** Set when the variant is a git tree. */
+  /**
+   * The git tree of the files it runs on: a ref's tree, or the working tree's as edited, with
+   * its untracked files and listed inputs. Null when the project is not in a git repository.
+   */
   readonly tree: Hash | null;
 }
 
@@ -226,11 +229,30 @@ export interface DecisionRecord {
   readonly left: Hash;
   readonly right: Hash;
   /**
+   * The trial evaluation hash the look's trials ran under, so trials rerun under a new runner
+   * protocol make a new look. Absent on looks stored before PR5, which ran under protocol 1.
+   */
+  readonly evaluation?: Hash;
+  /**
    * The slot counts, the group sizes, whether every verdict is unknown, and the estimate and
    * 95% interval of left minus right as a share: with unknowns as 0.5, and counted against
    * "better" and against "worse".
    */
   readonly evidence: Evidence;
+}
+
+/**
+ * A trial that must not count, such as one that ran while the working tree changed under it.
+ * The store is append-only, so the trial stays stored and this record sets it aside: it is
+ * never graded, reported or reused, and a rerun of its slot takes the next attempt number.
+ * Added in PR5; stores written before it still load.
+ */
+export interface DiscardRecord {
+  readonly v: number;
+  readonly kind: "discard";
+  /** Key of the trial set aside. */
+  readonly trial: Hash;
+  readonly reason: string;
 }
 
 export type AnyRecord =
@@ -245,7 +267,8 @@ export type AnyRecord =
   | ClaimRecord
   | PlanRecord
   | RunRecord
-  | DecisionRecord;
+  | DecisionRecord
+  | DiscardRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -263,6 +286,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "plan",
   "run",
   "decision",
+  "discard",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -356,15 +380,20 @@ function identityOf(record: AnyRecord): Json {
       };
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
-    case "decision":
-      // The evidence is left out: a finished plan gives one look per comparison.
-      return {
+    case "decision": {
+      // The evidence is left out: a finished plan gives one look per comparison. Without an
+      // evaluation the identity is as before the field, so those keys do not move.
+      const look = {
         plan: record.plan,
         check: record.check,
         grader: record.grader,
         left: record.left,
         right: record.right,
       };
+      return record.evaluation === undefined ? look : { ...look, evaluation: record.evaluation };
+    }
+    case "discard":
+      return { trial: record.trial };
   }
 }
 
@@ -380,8 +409,8 @@ export const RUNNER_PROTOCOL = 1;
  * because a trial already names its own case and a check only grades. So adding a case runs
  * that case alone, and adding or rewording a check reruns nothing.
  */
-export function evaluationHash(settings: EvaluationSettings): Hash {
-  return hashJson({ protocol: RUNNER_PROTOCOL, run: settings.run, stages: settings.stages });
+export function evaluationHash(settings: EvaluationSettings, protocol = RUNNER_PROTOCOL): Hash {
+  return hashJson({ protocol, run: settings.run, stages: settings.stages });
 }
 
 export function keyOf(record: AnyRecord): Hash {
