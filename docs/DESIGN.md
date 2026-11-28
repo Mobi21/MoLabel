@@ -8,8 +8,8 @@ Everything MoLabel knows is an append-only log of records in `.molabel/store.db`
 
 - **Every record has a key**, which is a hash of the fields that name it. Writing a record whose key is already stored does nothing.
 - **Records are written in groups.** A group is one transaction, so after a crash either all of a group is stored or none of it.
-- **Content files come first.** A content file is written and flushed before the group that names it is stored. A reader does not return an output whose content file is missing.
-- **One process writes at a time.** A group takes SQLite's write lock before it writes anything, so a second writer waits.
+- **Content files come first.** Every output in a group must name content that comes with the group or is already stored, by its SHA-256 hash. That is checked before anything is written, so a refused group leaves nothing behind. A content file is then written and flushed before the group that names it is stored. A reader does not return an output whose content file is missing.
+- **One process writes at a time.** A group takes SQLite's write lock before it writes anything. A second writer waits up to 5 seconds for it, then fails with "database is locked".
 - **This is tested against a killed process, not a power cut.**
 
 Planning a run is then a calculation: the keys the config asks for, minus the keys already stored. Resume, caching and regrading all follow from that.

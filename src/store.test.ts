@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   hashText,
@@ -97,6 +98,52 @@ test("a group with an output whose content was never stored is refused whole", (
     );
     assert.equal(store.count("output"), 0);
   });
+});
+
+test("a refused group leaves no rows and no new content files", () => {
+  withStore((store, directory) => {
+    const orphan = output("never written");
+    assert.throws(() => store.commit({ contents: ["supplied"], records: [orphan] }));
+    assert.equal(store.count("output"), 0);
+    assert.equal(store.readContent(hashText("supplied")), undefined);
+    assert.deepEqual(readdirSync(join(directory, "objects")), []);
+  });
+});
+
+test("an output must name its content by a SHA-256 hash", () => {
+  withStore((store) => {
+    for (const content of ["", "abc", "../../store.db", "G".repeat(64)]) {
+      const bad = { ...output("x"), content };
+      assert.throws(() => store.commit({ records: [bad] }), /not a SHA-256 hash/, content);
+    }
+    assert.equal(store.count("output"), 0);
+  });
+});
+
+test("an output may name content stored by an earlier group", () => {
+  withStore((store) => {
+    store.commit({ contents: ["shared"], records: [] });
+    const part = { ...output("shared"), parent: "a".repeat(64), locator: "part/1" };
+    assert.equal(store.commit({ records: [part] }).written, 1);
+  });
+});
+
+test("a write waits a bounded time for another writer, then fails", () => {
+  const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
+  const store = new Store(directory, { busyTimeoutMs: 50 });
+  const other = new DatabaseSync(join(directory, "store.db"));
+  try {
+    other.exec("begin immediate");
+    const started = Date.now();
+    assert.throws(() => store.commit({ records: [] }), /locked|busy/i);
+    assert.ok(Date.now() - started >= 40, "it waited before failing");
+    other.exec("rollback");
+    assert.equal(store.commit({ contents: ["after"], records: [output("after")] }).written, 1);
+  } finally {
+    other.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("an output whose content file has gone missing is not returned", () => {

@@ -1,11 +1,11 @@
 import {
   closeSync,
-  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -39,6 +39,10 @@ export const STORE_SCHEMA = `
     unique (kind, key)
   );
 `;
+
+export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+
+const CONTENT_HASH = /^[0-9a-f]{64}$/;
 
 export interface Stored<K extends RecordKind = RecordKind> {
   readonly key: Hash;
@@ -89,11 +93,17 @@ export class Store {
   readonly #selectKind: StatementSync;
   #temporaries = 0;
 
-  constructor(directory: string) {
+  /**
+   * `busyTimeoutMs` is how long a write waits for another process that is writing, before
+   * it fails with SQLite's "database is locked".
+   */
+  constructor(directory: string, options: { readonly busyTimeoutMs?: number } = {}) {
     mkdirSync(directory, { recursive: true });
     this.#objects = join(directory, "objects");
     mkdirSync(this.#objects, { recursive: true });
-    this.#db = new DatabaseSync(join(directory, "store.db"));
+    this.#db = new DatabaseSync(join(directory, "store.db"), {
+      timeout: options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS,
+    });
     this.#db.exec(STORE_PRAGMAS + STORE_SCHEMA);
     this.#insert = this.#db.prepare(
       "insert or ignore into record (kind, key, body) values (?, ?, ?)",
@@ -112,13 +122,15 @@ export class Store {
     return join(this.#objects, hash.slice(0, 2), hash);
   }
 
+  #hasContent(hash: Hash): boolean {
+    return statSync(this.#contentPath(hash), { throwIfNoEntry: false })?.isFile() === true;
+  }
+
   /** Writes one content file and flushes it. Writing the same content twice is a no-op. */
-  #writeContent(content: string | Uint8Array): Hash {
-    const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
-    const hash = hashText(bytes);
+  #writeContent(bytes: Uint8Array, hash: Hash): void {
     const path = this.#contentPath(hash);
-    if (existsSync(path)) {
-      return hash;
+    if (this.#hasContent(hash)) {
+      return;
     }
     mkdirSync(join(this.#objects, hash.slice(0, 2)), { recursive: true });
     this.#temporaries += 1;
@@ -131,27 +143,41 @@ export class Store {
       closeSync(file);
     }
     renameSync(temporary, path);
-    return hash;
   }
 
   /**
    * Stores a group of records as one unit. The write lock is taken first, so two processes
-   * cannot interleave. Content files are then written and flushed, and every output in the
-   * group must have its content file before any row is stored.
+   * cannot interleave. Every output in the group must name content that is supplied with
+   * the group or already stored. That is checked before any file is written, so a refused
+   * group leaves nothing behind. Content files are then written and flushed before the rows.
    */
   commit(group: {
     readonly contents?: readonly (string | Uint8Array)[];
     readonly records: readonly AnyRecord[];
   }): CommitResult {
+    const supplied = (group.contents ?? []).map((content) => {
+      const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+      return { bytes, hash: hashText(bytes) };
+    });
+    const suppliedHashes = new Set(supplied.map((content) => content.hash));
     let written = 0;
-    let contents: Hash[] = [];
     this.#db.exec("begin immediate");
     try {
-      contents = (group.contents ?? []).map((content) => this.#writeContent(content));
       for (const record of group.records) {
-        if (record.kind === "output" && !existsSync(this.#contentPath(record.content))) {
+        if (record.kind !== "output") {
+          continue;
+        }
+        if (!CONTENT_HASH.test(record.content)) {
+          throw new Error(`output content ${JSON.stringify(record.content)} is not a SHA-256 hash`);
+        }
+        if (!suppliedHashes.has(record.content) && !this.#hasContent(record.content)) {
           throw new Error(`output names content ${record.content}, which is not stored`);
         }
+      }
+      for (const content of supplied) {
+        this.#writeContent(content.bytes, content.hash);
+      }
+      for (const record of group.records) {
         const result = this.#insert.run(record.kind, keyOf(record), JSON.stringify(record));
         written += Number(result.changes);
       }
@@ -160,12 +186,12 @@ export class Store {
       this.#db.exec("rollback");
       throw error;
     }
-    return { written, contents };
+    return { written, contents: supplied.map((content) => content.hash) };
   }
 
   /** An output whose content file has gone missing is treated as not stored. */
   #visible(record: AnyRecord): boolean {
-    return record.kind !== "output" || existsSync(this.#contentPath(record.content));
+    return record.kind !== "output" || this.#hasContent(record.content);
   }
 
   get<K extends RecordKind>(kind: K, key: Hash): Stored<K> | undefined {
@@ -199,8 +225,7 @@ export class Store {
   }
 
   readContent(hash: Hash): Buffer | undefined {
-    const path = this.#contentPath(hash);
-    return existsSync(path) ? readFileSync(path) : undefined;
+    return this.#hasContent(hash) ? readFileSync(this.#contentPath(hash)) : undefined;
   }
 
   /** SQLite's own consistency check. Returns "ok" when the file is sound. */
