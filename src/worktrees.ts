@@ -264,8 +264,14 @@ function forgetRegistration(repo: Repo, folder: string): void {
   if (kind(folder) !== "missing") {
     throw new WorktreeError(`${folder} came back while molabel was forgetting it`);
   }
-  if (registeredWorktrees(repo).includes(canonicalOrResolved(folder))) {
-    git(["worktree", "remove", "--force", folder], repo.root);
+  // Git matches the path itself, so a short or differently spelled path still finds it. Its
+  // message is read in English.
+  try {
+    git(["worktree", "remove", "--force", folder], repo.root, { ...process.env, LC_ALL: "C" });
+  } catch (error) {
+    if (!(error instanceof GitError && /is not a working tree/.test(error.message))) {
+      throw error;
+    }
   }
 }
 
