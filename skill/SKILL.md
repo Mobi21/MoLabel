@@ -1,5 +1,4 @@
 ---
-
 name: molabel
 description: Use MoLabel to find out whether a change to an agent project made it better. Use it when asked whether a change to a prompt, an agent, a model or its settings helped or hurt, when asked to set up evals for an agent project, or when a change should be gated on quality in CI.
 ---
@@ -48,6 +47,8 @@ When `next` is null, the fix is an edit, not a command:
 - **cannot tell**: no answer, for the reason given. "the interval includes no difference" means the data does not show a difference either way. "incomplete" means more than 10% of the results are missing. "too few cases" means fewer than 5 effective groups. "too many unknown verdicts" means the answer depends on checks that could not be made. "the judge is not checked" means the judge has not passed `molabel calibrate`.
 - **weak**: a better or worse with only 5 to 8 effective groups. Report it as weak.
 - **interim**: trials or grading are not finished. It is not an answer.
+
+The report also counts final results for the same comparison. Each one after the first is another look, and MoLabel does not correct for repeated looks. If the count is above 1, say so beside the result.
 
 Report what the tool says, in its words. Never report "better" or "worse" when it says cannot tell, weak or interim: say "cannot tell" and give the reason, and say what would settle it, such as more cases.
 
