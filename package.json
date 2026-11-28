@@ -19,7 +19,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "test": "node --test \"src/**/*.test.ts\"",
-    "check:bin": "node scripts/check-bin.mjs"
+    "check:bin": "node scripts/check-bin.mjs",
+    "check:kill": "node scripts/kill-test.mjs",
+    "perf:store": "node scripts/perf-store.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { canonicalJson, hashJson, keyOf, RECORD_KINDS } from "./records.ts";
+import { SAMPLES } from "./samples.test-data.ts";
+
+// Pinned keys. A change here means stored records would no longer be found under their old names.
+const PINNED: Record<string, string> = {
+  case: "63d40e40ab82713e1c7bff0f17bef511aa8428c2633ee6087a4a2849cedadccd",
+  variant: "7b903464c39927eda0c45682bb6982e43b2adb235f3b1fa9e518ad8947004aad",
+  output: "f63cc8edc5a9c1247aae0654480b537b553d1ba28616d628cb7bc5c6d157373e",
+  trial: "f43939e737d896d07460b5e498a2533b4c5dd7b9e72a3a01b361456a43e9f00b",
+  check: "69d92a09ef6181f904e282972fb43afb2e677c7a32d21a4a712c3d90990df18b",
+  grader: "f9fdf364b8a46b58be81516b87ff178c7e6dfac03087df3dd312bf52e68c5d2d",
+  verdict: "ab4c6015ac7bedcf90d01a74f52793dede1be812d056df740809ecc7621014c6",
+  measurement: "ae2b626a663bd7ad9a0593579186afcc589994b6e026c1d906353d12eb1de42b",
+  claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
+};
+
+test("there is one sample of every record kind", () => {
+  assert.deepEqual(SAMPLES.map((sample) => sample.kind).sort(), [...RECORD_KINDS].sort());
+});
+
+for (const sample of SAMPLES) {
+  test(`the key of the sample ${sample.kind} is pinned`, () => {
+    assert.equal(keyOf(sample), PINNED[sample.kind]);
+  });
+}
+
+test("object key order does not change a hash", () => {
+  assert.equal(canonicalJson({ b: 1, a: [true, null] }), '{"a":[true,null],"b":1}');
+  assert.equal(hashJson({ b: 1, a: 2 }), hashJson({ a: 2, b: 1 }));
+});
+
+test("array order does change a hash", () => {
+  assert.notEqual(hashJson([1, 2]), hashJson([2, 1]));
+});
+
+test("a verdict's key ignores its value and depends on what the grader was shown", () => {
+  const verdict = SAMPLES.find((sample) => sample.kind === "verdict");
+  assert.ok(verdict?.kind === "verdict");
+  assert.equal(keyOf({ ...verdict, value: { type: "yes" } }), keyOf(verdict));
+  assert.notEqual(keyOf({ ...verdict, context: "9".repeat(64) }), keyOf(verdict));
+  assert.notEqual(
+    keyOf({ ...verdict, outputs: [...verdict.outputs, "8".repeat(64)] }),
+    keyOf(verdict),
+  );
+});
+
+test("a part is a different output from the whole it came from", () => {
+  const whole = SAMPLES.find((sample) => sample.kind === "output");
+  assert.ok(whole?.kind === "output");
+  assert.notEqual(keyOf({ ...whole, parent: keyOf(whole), locator: "walk/3" }), keyOf(whole));
+});
+
+test("editing a case makes a new record under the same id", () => {
+  const sample = SAMPLES.find((record) => record.kind === "case");
+  assert.ok(sample?.kind === "case");
+  const edits = [
+    { input: "6".repeat(64) },
+    { key: null },
+    { heldOut: true },
+    { family: "other" },
+    { group: "other" },
+  ];
+  for (const edit of edits) {
+    assert.notEqual(keyOf({ ...sample, ...edit }), keyOf(sample), JSON.stringify(edit));
+  }
+});
+
+test("a retry is a different trial from the attempt it replaces", () => {
+  const trial = SAMPLES.find((record) => record.kind === "trial");
+  assert.ok(trial?.kind === "trial");
+  const failed = { ...trial, status: "failed", reason: "timeout" } as const;
+  const retry = { ...trial, attempt: 1 };
+  assert.notEqual(keyOf(retry), keyOf(failed));
+  assert.notEqual(keyOf({ ...trial, n: 1 }), keyOf(trial));
+});
+
+test("two claims that differ only in wording are different claims", () => {
+  const claim = SAMPLES.find((record) => record.kind === "claim");
+  assert.ok(claim?.kind === "claim");
+  assert.notEqual(keyOf({ ...claim, text: "Its findings are tied to the source" }), keyOf(claim));
+});
+
+test("renaming a variant keeps its key", () => {
+  const variant = SAMPLES.find((record) => record.kind === "variant");
+  assert.ok(variant?.kind === "variant");
+  assert.equal(keyOf({ ...variant, name: "renamed" }), keyOf(variant));
+});
+
+test("a trial run under other evaluation settings is a different trial", () => {
+  const trial = SAMPLES.find((sample) => sample.kind === "trial");
+  assert.ok(trial?.kind === "trial");
+  assert.notEqual(keyOf({ ...trial, evaluation: "7".repeat(64) }), keyOf(trial));
+  assert.equal(keyOf({ ...trial, status: "failed", reason: "timeout" }), keyOf(trial));
+});
