@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { EXIT_OK, EXIT_USAGE, runCli } from "./cli.ts";
 import { projectWorktrees, WORKTREES_ENV } from "./worktrees.ts";
 
@@ -83,7 +84,16 @@ test("compare refuses a repository with an initialized submodule or a nested rep
     writeFileSync(join(origin, "tool.mjs"), "1;\n");
     git(origin, "add", "-A");
     git(origin, "commit", "-q", "-m", "tool");
-    git(project, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "tool");
+    git(
+      project,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      pathToFileURL(origin).href,
+      "tool",
+    );
     git(project, "commit", "-q", "-m", "add the tool");
     writeFileSync(join(project, "tool", "tool.mjs"), "an edit inside the submodule;\n");
 
