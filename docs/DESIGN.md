@@ -223,6 +223,58 @@ A check with `by = "judge"` is answered by a model through one of the project's 
 
 **Not built.** A fallback route for a judge is not built: a fallback is a different judge with its own identity and its own check, and choosing between two judges' verdicts belongs with the gate in PR8. Checks on parts of an output, listed by a project command, are not built either: they need a part record per output and a slot value averaged over parts in the decision, which is its own change.
 
+## Status, gate and export
+
+**`molabel status`** says what stands between the project and a final decision, one line per blocker, each with the command that resolves it. It only reads: it takes no lock, stores nothing, and asks no model. Route readiness comes from doctor's cache for the project's routes; with no cache, the route is "not checked" and the command is `molabel doctor`. It exits 0 when nothing blocks and 5 while something does. Blockers come in the order to resolve them:
+
+| `kind`            | When                                                                    | `next`                   |
+| ----------------- | ----------------------------------------------------------------------- | ------------------------ |
+| `no-config`       | there is no `molabel.toml`                                              | null                     |
+| `config-error`    | `molabel.toml` cannot be read; the message has the file and line        | null                     |
+| `no-checks`       | no `[checks.<name>]` table                                              | null                     |
+| `no-claims`       | no `[claims.<name>]` table                                              | null                     |
+| `route-unchecked` | a route a judge asks is not in doctor's cache                           | `molabel doctor`         |
+| `route-not-ready` | doctor's cache says that route is not ready, with why                   | `molabel doctor --fresh` |
+| `judge-no-known`  | a judge names no known-answer file, or its file cannot be read          | null                     |
+| `judge-unchecked` | a judge has not been checked on its current items                       | `molabel calibrate`      |
+| `judge-failed`    | a judge failed its check; the same judge is not checked again           | null                     |
+| `tree-changed`    | trials are to run and a variant's trials are stored under an older tree | `molabel run --go`       |
+| `trials-to-run`   | trials have not run                                                     | `molabel run --go`       |
+| `trials-to-retry` | trials failed and have attempts left                                    | `molabel run --go`       |
+| `plan-not-saved`  | every trial is stored but no run saved this plan                        | `molabel run --go`       |
+| `usage-limit`     | slots are ungraded and the last grade stopped at a usage limit          | `molabel grade`          |
+| `to-grade`        | slots have trials but no verdict                                        | `molabel grade`          |
+
+`next` is null when the fix is an edit to `molabel.toml` or to the project, which no command can make. A changed tree is reported instead of "trials to run", since its fix is the same command. Trials out of attempts do not block, because no command can run them: they are a note, and their slots count as missing, which can make a claim "cannot tell: incomplete". To tell when a grade stopped at a usage limit, `grade` and `compare` keep the limit in `.molabel/grade-limit.json` and remove it when a grade ends without one. No blocker is a human step: no check can be answered by a person yet.
+
+`status --json` prints this shape, version 1:
+
+```json
+{
+  "v": 1,
+  "final": false,
+  "blockers": [
+    {
+      "kind": "trials-to-run",
+      "message": "24 trials have not run.",
+      "next": ["molabel", "run", "--go"]
+    }
+  ],
+  "notes": [],
+  "claims": [
+    { "name": "holds", "line": "interim, no decision until the plan finishes: 24 trials to run." }
+  ]
+}
+```
+
+`kind` is one of the names above. An agent runs the first blocker's `next`, then asks `status` again. `final` is true exactly when `blockers` is empty, and then each claim's `line` is its final result, as `molabel report` words it.
+
+**`molabel gate`** is for CI and agent loops. It reads only and stores nothing. It exits 3 when any claim's final result is "worse" and not weak, as `report` does, and prints each claim with `ok` or `FAIL` and its result. Weak, interim, incomplete and "cannot tell" results do not fail it. `gate --strict` also fails, with exit code 6, when a claim's evaluation did not complete: no saved plan, refused because the variants ran under different settings, an unchecked judge, interim, "cannot tell: incomplete", or a weak "worse". A final "cannot tell" because the interval spans the thresholds, too few cases, or too many unknown verdicts passes `--strict`, because the evaluation completed and found no answer. A strict gate with no claims fails. When a claim fails as worse, the exit code is 3 even with `--strict`.
+
+`report` keeps its own exit code 3. The difference is that `report` stores the first final result it reaches, which counts the looks at each comparison, and `gate` stores nothing, so a gate run in CI never adds a look.
+
+**`molabel export`** writes every stored record as JSON Lines, in the order the store wrote them: one object per line with `kind`, `key` and `record`, where `key` is `keyOf(record)`. A record appears once, because the store holds each key once. `export --markdown` writes the report for a pull request: each claim's result as a list, then the text of `molabel report` in a fenced block inside a `<details>` element. It does not store the first final result, so the counts of final results it prints can be one behind `report`. `--out <file>` writes to a file instead of stdout.
+
 ## What the runner does not do
 
 - **It does not sandbox the run command.** Molabel never hands the key to the command, but the command is the project's own code and runs with the user's file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
@@ -246,6 +298,8 @@ A worktree for `compare`, on conversation-analysis (484 files), cloned into a te
 `molabel doctor` from its cache took a median of 66 ms of 10 runs on the development machine, the same as `molabel --version` (66 ms) in that run: a cached doctor starts no process and reads one small file. `npm run perf:doctor` repeats the measurement. The probe is new in PR6, and later PRs are held to it.
 
 `molabel grade` over 1,000 judged checks on the fake route, at batch size 1 so 1,000 judge calls, took a median of 1,049 ms of 10 runs on the development machine, where `molabel --version` took 68 ms: about 1 ms per check. Each call reads and parses the fake script and each batch is one store commit; how the 1 ms splits between them was not measured. `npm run perf:grade` repeats the measurement. The probe is new in PR7, and later PRs are held to it.
+
+`molabel status` on the report probe's store (10,000 verdicts, 1,000 cases, 2 variants, 5 code checks, one final claim) took a median of 217 ms of 10 runs on the development machine, the same as `molabel report` on that store in the same runs (217 ms), with `molabel --version` at 68 ms. That is expected: status builds the same report and adds only the judge and limit checks. `npm run perf:status` repeats the measurement. The probe is new in PR8, and later PRs are held to it.
 
 ### A look belongs to one grader and one trial evaluation
 

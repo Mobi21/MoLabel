@@ -20,6 +20,12 @@ molabel report           each claim's decision, then pass rates and measurement 
 molabel report --held-out  include held-out cases
 molabel compare main     run the cases on the working tree and on main, grade both, decide each check
 molabel clean            remove the git worktrees compare keeps
+molabel status           what blocks a final decision, and the command to run next for each
+molabel status --json    the same as a list an agent can follow
+molabel gate             exit 3 when a claim's final result is worse; for CI
+molabel gate --strict    also exit 6 when the evaluation did not complete
+molabel export           every stored record as JSON Lines (--out <file> to write a file)
+molabel export --markdown  the report as Markdown for a pull request
 molabel calibrate        check each AI judge on known-answer items before its verdicts count
 molabel doctor           find the model routes on this machine and test each one
 molabel doctor --fresh   test them again instead of showing the cached result
@@ -78,6 +84,12 @@ What the runner does not do:
 - It does not sandbox the run command. MoLabel never hands the key to the command, but the command is your project's own code and runs with your file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
 - Outside a git repository it cannot tell when your files change, so results from before and after an edit can mix. `molabel run` says so.
 - Raising the timeout does not retry trials that already used all their attempts.
+
+## What do I run next?
+
+`molabel status` lists what stands between your project and a final decision, in order, each with the exact command that fixes it: check a route with `molabel doctor`, check a judge with `molabel calibrate`, run trials with `molabel run --go`, grade with `molabel grade`. Some fixes are edits to `molabel.toml`, and it says so. When nothing blocks, it prints each claim's final result. It only reads, asks no model, and exits 5 while something blocks. Run what it says until it says nothing blocks; an agent can do the same with `status --json`, whose shape is in [docs/DESIGN.md](docs/DESIGN.md#status-gate-and-export).
+
+In CI, `molabel gate` fails with exit code 3 when a claim's final result is worse. Weak, unfinished and "cannot tell" results pass, and it prints each one with its reason. `molabel gate --strict` also fails, with code 6, when the evaluation did not complete for a claim: trials or grading unfinished, too many results missing, or a judge not checked.
 
 ## AI judges
 
@@ -144,8 +156,10 @@ npm run check:decision
 npm run check:compare
 npm run check:doctor
 npm run check:judge
+npm run check:status
 npm run perf:report
 npm run perf:worktree
 npm run perf:doctor
 npm run perf:grade
+npm run perf:status
 ```

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import {
   type Claim,
   CONFIG_FILE,
@@ -9,7 +9,7 @@ import {
   STORE_FOLDER,
   type Variant,
 } from "./config.ts";
-import { doctor, doctorText, routesToCheck } from "./doctor.ts";
+import { cachedDoctor, doctor, doctorText, routesToCheck } from "./doctor.ts";
 import { type GradeSummary, grade, usageTotals } from "./grade.ts";
 import {
   type CalibrateResult,
@@ -32,9 +32,17 @@ import {
   type TrialRecord,
   type VariantRecord,
 } from "./records.ts";
-import { makeReport, type Report, reportText } from "./report.ts";
+import { claimHeadline, makeReport, type Report, reportText } from "./report.ts";
 import { DEFAULT_ROUTES, projectRoutes } from "./routes/index.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
+import {
+  statusText as blockersText,
+  configStatus,
+  gate,
+  type LimitMark,
+  projectStatus,
+  type Status,
+} from "./status.ts";
 import { Store } from "./store.ts";
 import { LineError, parseToml } from "./toml.ts";
 import {
@@ -76,6 +84,13 @@ export const EXIT_REGRESSION = 3;
  * the same command resumes once the limit resets.
  */
 export const EXIT_LIMITED = 4;
+/** `status` found something that blocks a final decision. */
+export const EXIT_BLOCKED = 5;
+/** `gate --strict` found a claim whose evaluation did not complete. */
+export const EXIT_GATE_INCOMPLETE = 6;
+
+/** Where `grade` notes the usage limit it stopped at, until a grade ends without one. */
+const LIMIT_FILE = "grade-limit.json";
 
 /** The store's folder inside the project. */
 export const STORE_DIR = STORE_FOLDER;
@@ -112,6 +127,9 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel clean
        molabel doctor [--fresh] [--json]
        molabel calibrate [--json]
+       molabel status [--json]
+       molabel gate [--strict] [--json]
+       molabel export [--markdown] [--out <file>]
 
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
@@ -122,6 +140,12 @@ const USAGE = `Usage: molabel [--version] [--help]
                   decide each check; exits 3 when the working tree is worse
   --variant       run both sides of compare with that variant's settings
   clean           remove the git worktrees compare made for this project
+  status          what blocks a final decision, each with the command to run next;
+                  exits 5 while something blocks
+  gate            exit 3 when a claim's final result is worse; --strict also exits 6
+                  when a claim's evaluation did not complete
+  export          the store as JSON Lines, or with --markdown the report for a pull
+                  request; to stdout or to the file --out names
   calibrate       run each judge on its known-answer items; a judge's verdicts count
                   only once it has passed; exits 1 when one fails, 4 at a usage limit
   doctor          find the model routes on this machine, ask each a test question,
@@ -138,6 +162,9 @@ const FLAGS: Record<string, ReadonlySet<string>> = {
   clean: new Set(),
   doctor: new Set(["--fresh", "--json"]),
   calibrate: new Set(["--json"]),
+  status: new Set(["--json"]),
+  gate: new Set(["--strict", "--json"]),
+  export: new Set(["--markdown"]),
 };
 
 function packageVersion(): string {
@@ -505,6 +532,7 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
     const stdout = flags.has("--json")
       ? `${JSON.stringify(summary, null, 2)}\n`
       : gradeText(summary, config);
+    markLimit(project, summary.limit);
     if (summary.limit !== null) {
       return { exitCode: EXIT_LIMITED, stdout, stderr: `molabel: ${limitLine(summary.limit)}\n` };
     }
@@ -519,6 +547,150 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
   } finally {
     lock.release();
   }
+}
+
+/**
+ * Keeps the usage limit a grade stopped at for `status`, and clears it when a grade ends
+ * without one. A grade stopped by Ctrl+C leaves it as it was.
+ */
+function markLimit(project: string, limit: GradeSummary["limit"]): void {
+  const file = join(project, STORE_DIR, LIMIT_FILE);
+  if (limit === null) {
+    rmSync(file, { force: true });
+    return;
+  }
+  const mark: LimitMark = { ...limit, at: new Date().toISOString() };
+  writeFileSync(file, `${JSON.stringify(mark)}\n`);
+}
+
+function readLimit(project: string): LimitMark | null {
+  try {
+    return JSON.parse(readFileSync(join(project, STORE_DIR, LIMIT_FILE), "utf8")) as LimitMark;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What stands between the project and a final decision. It only reads: it takes no lock,
+ * stores nothing, and asks no model, reading route readiness from doctor's cache.
+ */
+function statusCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
+  const project = options.cwd;
+  let status: Status;
+  try {
+    const { config, tree } = loadProject(project);
+    const env = options.env ?? process.env;
+    status = withStoredRecords(project, (store) =>
+      projectStatus({
+        config,
+        store,
+        report: makeReport(config, store, { heldOut: false }),
+        doctor: cachedDoctor(routesToCheck(config.routes, DEFAULT_ROUTES), env),
+        limit: readLimit(project),
+        hashed: tree !== null,
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof LineError)) {
+      throw error;
+    }
+    status = configStatus(!existsSync(join(project, CONFIG_FILE)), error.message);
+  }
+  const stdout = flags.has("--json")
+    ? `${JSON.stringify(status, null, 2)}\n`
+    : blockersText(status);
+  return { exitCode: status.final ? EXIT_OK : EXIT_BLOCKED, stdout, stderr: "" };
+}
+
+/**
+ * Fails on a final "worse" that is not weak, with exit code 3, as `report` does. Unlike
+ * `report`, it stores nothing, and with --strict it also fails, with exit code 6, when a
+ * claim's evaluation did not complete.
+ */
+function gateCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
+  const { config } = loadProject(options.cwd);
+  const strict = flags.has("--strict");
+  const report = withStoredRecords(options.cwd, (store) =>
+    makeReport(config, store, { heldOut: false }),
+  );
+  const result = gate(report, strict);
+  const worse = result.claims.some((claim, index) => {
+    const decision = report.claims.list[index]?.decision;
+    return claim.fails && decision?.state === "decided" && decision.result === "worse";
+  });
+  const exitCode = result.passed ? EXIT_OK : worse ? EXIT_REGRESSION : EXIT_GATE_INCOMPLETE;
+  const lines = [
+    result.claims.length === 0
+      ? `No claims are declared${strict ? ", so a strict gate fails" : ""}.`
+      : `Gate${strict ? " (strict)" : ""}: ${result.passed ? "passed" : "failed"}.`,
+    ...result.claims.map(
+      (claim) => `  ${claim.fails ? "FAIL" : "ok  "} ${claim.name}: ${claim.line}`,
+    ),
+  ];
+  const stdout = flags.has("--json")
+    ? `${JSON.stringify({ strict, ...result }, null, 2)}\n`
+    : `${lines.join("\n")}\n`;
+  return { exitCode, stdout, stderr: "" };
+}
+
+/** Each stored record on one line, with its kind and key, in the store's order. */
+function exportLines(store: Store | null): string {
+  if (store === null) {
+    return "";
+  }
+  return store
+    .all()
+    .map(
+      (entry) =>
+        `${JSON.stringify({ kind: entry.record.kind, key: entry.key, record: entry.record })}\n`,
+    )
+    .join("");
+}
+
+/** The report as Markdown for a pull request: each claim's result, then the full report. */
+function reportMarkdown(report: Report, config: Config): string {
+  const lines = ["## MoLabel report", ""];
+  if (report.claims.list.length === 0) {
+    lines.push("No claims are declared.");
+  }
+  for (const claim of report.claims.list) {
+    lines.push(`- **${claim.name}**: ${claimHeadline(claim, report)}`);
+  }
+  lines.push(
+    "",
+    "<details><summary>Full report</summary>",
+    "",
+    "```text",
+    reportText(report, config).trimEnd(),
+    "```",
+    "",
+    "</details>",
+  );
+  return `${lines.join("\n")}\n`;
+}
+
+/** Writes the store as JSON Lines, or the report as Markdown, to stdout or a file. Only reads. */
+function exportCommand(
+  flags: ReadonlySet<string>,
+  out: string | null,
+  options: CliOptions,
+): CliResult {
+  let text: string;
+  if (flags.has("--markdown")) {
+    const { config } = loadProject(options.cwd);
+    text = withStoredRecords(options.cwd, (store) =>
+      reportMarkdown(makeReport(config, store, { heldOut: false }), config),
+    );
+  } else {
+    text = withStoredRecords(options.cwd, exportLines);
+  }
+  if (out === null) {
+    return { exitCode: EXIT_OK, stdout: text, stderr: "" };
+  }
+  const file = isAbsolute(out) ? out : join(options.cwd, out);
+  writeFileSync(file, text);
+  return { exitCode: EXIT_OK, stdout: `Wrote ${file}.\n`, stderr: "" };
 }
 
 /** Whether a claim's final result is "worse" and not weak. */
@@ -800,6 +972,7 @@ async function compareCommand(
       }
       const graded = await grade(config, project, store, options.stop, options.routes);
       lines.push(...gradeText(graded, config).trimEnd().split("\n"));
+      markLimit(project, graded.limit);
       if (graded.limit !== null) {
         return early(EXIT_LIMITED, `molabel: ${limitLine(graded.limit)}\n`);
       }
@@ -930,6 +1103,16 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   if (typeof compare === "string") {
     return usageError(compare);
   }
+  let out: string | null = null;
+  const outAt = first === "export" ? rest.indexOf("--out") : -1;
+  if (outAt !== -1) {
+    const file = rest[outAt + 1];
+    if (file === undefined || file.startsWith("-")) {
+      return usageError("--out needs a file name");
+    }
+    out = file;
+    rest.splice(outAt, 2);
+  }
   const unknown = compare === null ? rest.find((flag) => !allowed.has(flag)) : undefined;
   if (unknown !== undefined) {
     return usageError(`unknown argument ${unknown}`);
@@ -938,6 +1121,15 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   try {
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "status") {
+      return statusCommand(flags, options);
+    }
+    if (first === "gate") {
+      return gateCommand(flags, options);
+    }
+    if (first === "export") {
+      return exportCommand(flags, out, options);
     }
     if (first === "calibrate") {
       return await calibrateCommand(flags, options);
