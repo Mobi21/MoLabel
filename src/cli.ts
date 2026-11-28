@@ -10,7 +10,16 @@ import {
   type Variant,
 } from "./config.ts";
 import { doctor, doctorText, routesToCheck } from "./doctor.ts";
-import { type GradeSummary, grade } from "./grade.ts";
+import { type GradeSummary, grade, usageTotals } from "./grade.ts";
+import {
+  type CalibrateResult,
+  calibrate,
+  defaultRouteMaker,
+  isJudge,
+  judgeStatus,
+  type RouteMaker,
+  statusText,
+} from "./judge.ts";
 import { LockedError, type RunLock, StoreFolderError, takeRunLock } from "./lock.ts";
 import { discardedTrials, makePlan, type Plan } from "./plan.ts";
 import {
@@ -62,6 +71,11 @@ export const EXIT_STOPPED = 130;
  * working tree worse on a check. Interim, weak and "cannot tell" results never give it.
  */
 export const EXIT_REGRESSION = 3;
+/**
+ * A judge's route reported a usage limit, so grading stopped. What was graded is stored, and
+ * the same command resumes once the limit resets.
+ */
+export const EXIT_LIMITED = 4;
 
 /** The store's folder inside the project. */
 export const STORE_DIR = STORE_FOLDER;
@@ -86,6 +100,8 @@ export interface CliOptions {
   readonly reportLock?: (directory: string) => RunLock;
   /** The environment doctor reads PATH and key variables from, process.env by default. */
   readonly env?: NodeJS.ProcessEnv;
+  /** Makes the routes judges ask through. A test passes its own to see each prompt. */
+  readonly routes?: RouteMaker;
 }
 
 const USAGE = `Usage: molabel [--version] [--help]
@@ -95,6 +111,7 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel compare <ref> [--variant <name>] [--held-out] [--json]
        molabel clean
        molabel doctor [--fresh] [--json]
+       molabel calibrate [--json]
 
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
@@ -105,6 +122,8 @@ const USAGE = `Usage: molabel [--version] [--help]
                   decide each check; exits 3 when the working tree is worse
   --variant       run both sides of compare with that variant's settings
   clean           remove the git worktrees compare made for this project
+  calibrate       run each judge on its known-answer items; a judge's verdicts count
+                  only once it has passed; exits 1 when one fails, 4 at a usage limit
   doctor          find the model routes on this machine, ask each a test question,
                   and suggest a judge and a fallback; cached until --fresh
   --held-out      include held-out cases
@@ -118,6 +137,7 @@ const FLAGS: Record<string, ReadonlySet<string>> = {
   compare: new Set(["--held-out", "--json"]),
   clean: new Set(),
   doctor: new Set(["--fresh", "--json"]),
+  calibrate: new Set(["--json"]),
 };
 
 function packageVersion(): string {
@@ -361,7 +381,111 @@ function gradeText(summary: GradeSummary, config: Config): string {
   for (const problem of summary.problems) {
     lines.push(`Not measured: ${problem}`);
   }
+  for (const judge of summary.judges) {
+    lines.push(
+      `Check ${judge.check}: ${judge.status}${judge.refused ? ". Not graded until its judge passes." : "."}`,
+    );
+  }
+  if (summary.usage.calls > 0) {
+    lines.push(usageLine(summary.usage));
+  }
+  if (summary.limit !== null) {
+    lines.push(limitLine(summary.limit));
+  }
   return `${lines.join("\n")}\n`;
+}
+
+function usageLine(usage: GradeSummary["usage"]): string {
+  const tokens =
+    usage.tokensUnknown === usage.calls
+      ? "tokens unknown"
+      : `${usage.inputTokens} input and ${usage.outputTokens} output tokens${usage.tokensUnknown > 0 ? ` (unknown on ${usage.tokensUnknown})` : ""}`;
+  const cost =
+    usage.costUnknown === usage.calls
+      ? "cost unknown"
+      : `$${usage.costUsd.toFixed(4)}${usage.costUnknown > 0 ? ` (unknown on ${usage.costUnknown})` : ""}`;
+  return `Judge calls: ${usage.calls}, ${tokens}, ${cost}.`;
+}
+
+function limitLine(limit: { readonly check: string; readonly message: string }): string {
+  return `Paused: the judge for check ${limit.check} hit a usage limit: ${limit.message}. What was graded is stored and nothing was marked unknown for it. Run the same command again once the limit resets.`;
+}
+
+/**
+ * Runs the judge check for every judged check that names known-answer items, under the run
+ * lock. A judge already checked on the same items is not asked again.
+ */
+async function calibrateCommand(
+  flags: ReadonlySet<string>,
+  options: CliOptions,
+): Promise<CliResult> {
+  const project = options.cwd;
+  const { config } = loadProject(project);
+  const judges = config.checks.filter(isJudge);
+  if (judges.length === 0) {
+    return {
+      exitCode: EXIT_OK,
+      stdout: 'No judged checks. A check with by = "judge" names a route and a question.\n',
+      stderr: "",
+    };
+  }
+  const lock = takeRunLock(join(project, STORE_DIR));
+  try {
+    const store = new Store(join(project, STORE_DIR));
+    const results: { check: string; result: CalibrateResult; status: string }[] = [];
+    const before = new Set(store.list("usage").map((entry) => entry.key));
+    try {
+      for (const check of judges) {
+        const result = await calibrate(
+          check,
+          store,
+          options.routes ?? defaultRouteMaker,
+          options.stop,
+        );
+        results.push({ check: check.name, result, status: statusText(judgeStatus(check, store)) });
+        if (result.kind === "limit" || result.kind === "stopped") {
+          break;
+        }
+      }
+      const spent = usageTotals(
+        store
+          .list("usage")
+          .filter((entry) => !before.has(entry.key))
+          .map((entry) => entry.record),
+      );
+      const lines: string[] = [];
+      for (const { check, result, status } of results) {
+        if (result.kind === "checked") {
+          lines.push(`Check ${check}: ${status}${result.fresh ? "." : ", stored before."}`);
+        } else if (result.kind === "limit") {
+          lines.push(limitLine({ check, message: result.message }));
+        } else if (result.kind === "stopped") {
+          lines.push(`Check ${check}: stopped.`);
+        } else {
+          lines.push(`Check ${check}: not checked: ${result.reason}.`);
+        }
+      }
+      if (spent.calls > 0) {
+        lines.push(usageLine(spent));
+      }
+      const kinds = results.map((entry) => entry.result);
+      const exitCode = kinds.some((result) => result.kind === "limit")
+        ? EXIT_LIMITED
+        : options.stop?.aborted
+          ? EXIT_STOPPED
+          : kinds.every((result) => result.kind === "checked" && result.record.passed)
+            ? EXIT_OK
+            : EXIT_TRIALS_FAILED;
+      const stdout = flags.has("--json")
+        ? `${JSON.stringify({ judges: results, usage: spent }, null, 2)}\n`
+        : `${lines.join("\n")}\n`;
+      return { exitCode, stdout, stderr: "" };
+    } finally {
+      store.close();
+    }
+  } finally {
+    lock.release();
+  }
 }
 
 async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
@@ -374,13 +498,16 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
     const store = new Store(join(project, STORE_DIR));
     let summary: GradeSummary;
     try {
-      summary = await grade(config, project, store, options.stop);
+      summary = await grade(config, project, store, options.stop, options.routes);
     } finally {
       store.close();
     }
     const stdout = flags.has("--json")
       ? `${JSON.stringify(summary, null, 2)}\n`
       : gradeText(summary, config);
+    if (summary.limit !== null) {
+      return { exitCode: EXIT_LIMITED, stdout, stderr: `molabel: ${limitLine(summary.limit)}\n` };
+    }
     if (options.stop?.aborted) {
       return {
         exitCode: EXIT_STOPPED,
@@ -671,8 +798,11 @@ async function compareCommand(
         lines.push(changed);
         return early(EXIT_TRIALS_FAILED, `molabel: ${changed}\n`);
       }
-      const graded = await grade(config, project, store, options.stop);
+      const graded = await grade(config, project, store, options.stop, options.routes);
       lines.push(...gradeText(graded, config).trimEnd().split("\n"));
+      if (graded.limit !== null) {
+        return early(EXIT_LIMITED, `molabel: ${limitLine(graded.limit)}\n`);
+      }
       if (options.stop?.aborted) {
         return early(EXIT_STOPPED, "molabel: stopped while grading. Run the same command again.\n");
       }
@@ -808,6 +938,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   try {
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "calibrate") {
+      return await calibrateCommand(flags, options);
     }
     if (first === "doctor") {
       return await doctorCommand(flags, options);

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
+import { JUDGE_CODE_VERSION, PROMPT_TEMPLATE } from "./judge-prompt.ts";
 import {
   type CaseRecord,
   type CheckRecord,
@@ -62,10 +63,24 @@ const TOP_LEVEL_KEYS = new Set([
   "setup",
   "link",
   "routes",
+  "people",
 ]);
 const CHECK_KEYS = new Set(["stage", "type", "key", "value", "fields", "command", "timeout"]);
+const JUDGE_KEYS = new Set([
+  "by",
+  "stage",
+  "key",
+  "route",
+  "question",
+  "batch",
+  "known",
+  "known_pass",
+  "known_min",
+]);
+const DEFAULT_PASS: PassRule = { share: 0.9, minPerAnswer: 5 };
 /** The settings each type of check takes, besides `stage`, `type` and `key`. */
-const CHECK_SETTINGS: Record<CheckTest["type"], readonly string[]> = {
+type CodeTest = Exclude<CheckTest, JudgeTest>;
+const CHECK_SETTINGS: Record<CodeTest["type"], readonly string[]> = {
   contains: ["value"],
   equals: ["value"],
   json: ["fields"],
@@ -93,7 +108,26 @@ export interface Case {
  * What a code check tests. With `key` the case's key is the expected text (`contains`,
  * `equals`) or the expected JSON (`json`), or is handed to the command (`command`).
  */
-export type CheckTest = TextTest | JsonTest | CommandTest;
+export type CheckTest = TextTest | JsonTest | CommandTest | JudgeTest;
+
+/** The pass rule of a judge check: per answer, at least `minPerAnswer` items and `share` right. */
+export interface PassRule {
+  readonly share: number;
+  readonly minPerAnswer: number;
+}
+
+/** A check answered by a model through a route: `by = "judge"`. */
+export interface JudgeTest {
+  readonly type: "judge";
+  readonly key: boolean;
+  readonly route: RouteSettings;
+  readonly question: string;
+  /** How many checks go in one call. */
+  readonly batch: number;
+  /** The known-answer items file, as an absolute path, or null when none is named. */
+  readonly known: string | null;
+  readonly pass: PassRule;
+}
 
 /** Compares with the key, or with a fixed value: never both, never neither. */
 export type TextTest =
@@ -153,6 +187,11 @@ export interface Config {
   readonly link: readonly string[];
   /** The model routes `[routes.<name>]` names. Running and code checks never use them. */
   readonly routes: readonly RouteSettings[];
+  /**
+   * "none" turns off every human step. No check can be answered by a person yet, so nothing
+   * ever waits for one either way.
+   */
+  readonly people: "none" | "optional";
   readonly evaluation: EvaluationSettings;
 }
 
@@ -379,7 +418,12 @@ export function loadConfig(project: string): Config {
     }
   }
 
-  const checks = parseChecks(root.checks, stages, fail);
+  const people = root.people ?? "optional";
+  if (people !== "none" && people !== "optional") {
+    fail("people", 'people must be "none" or "optional"');
+  }
+  const routes = parseRoutes(root.routes, project, fail);
+  const checks = parseChecks(root.checks, stages, routes, project, fail);
   const claims = parseClaims(
     root.claims,
     new Set(checks.map((check) => check.name)),
@@ -420,7 +464,8 @@ export function loadConfig(project: string): Config {
     inputs,
     setup,
     link,
-    routes: parseRoutes(root.routes, project, fail),
+    routes,
+    people,
     evaluation: {
       run,
       stages,
@@ -513,11 +558,30 @@ function tablesOf(value: TomlValue | undefined, name: string, fail: Fail): [stri
  * Reads `[checks.<name>]`. A check names a stage and a `type`, and what it compares with:
  * `key = true` for the case's key, or a fixed `value` for `contains` and `equals`.
  */
-function parseChecks(value: TomlValue | undefined, stages: readonly string[], fail: Fail): Check[] {
+function parseChecks(
+  value: TomlValue | undefined,
+  stages: readonly string[],
+  routes: readonly RouteSettings[],
+  project: string,
+  fail: Fail,
+): Check[] {
   return tablesOf(value, "checks", fail).map(([name, table]) => {
     const path = `checks.${name}`;
     const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
+    const by = table.by ?? "code";
+    if (by === "person") {
+      fail(at("by"), "checks answered by a person come in a later version");
+    }
+    if (by === "judge") {
+      return parseJudgeCheck(name, table, stages, routes, project, fail);
+    }
+    if (by !== "code") {
+      fail(at("by"), 'by must be "code" or "judge"');
+    }
     for (const key of Object.keys(table)) {
+      if (key === "by") {
+        continue;
+      }
       if (!CHECK_KEYS.has(key)) {
         fail(at(key), `unknown check setting ${key}`);
       }
@@ -530,7 +594,7 @@ function parseChecks(value: TomlValue | undefined, stages: readonly string[], fa
     if (typeof type !== "string" || !Object.hasOwn(CHECK_SETTINGS, type)) {
       fail(at("type"), `${path}.type must be "contains", "equals", "json" or "command"`);
     }
-    const checkType = type as CheckTest["type"];
+    const checkType = type as CodeTest["type"];
     for (const setting of ["value", "fields", "command", "timeout"]) {
       if (table[setting] !== undefined && !CHECK_SETTINGS[checkType].includes(setting)) {
         fail(at(setting), `${setting} does not apply to a ${checkType} check`);
@@ -593,6 +657,135 @@ function parseChecks(value: TomlValue | undefined, stages: readonly string[], fa
     };
     return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
   });
+}
+
+/** A number setting that must pass `valid`, or its default. */
+function numberSetting(
+  table: TomlTable,
+  key: string,
+  fallback: number,
+  valid: (value: number) => boolean,
+  rule: string,
+  at: (key: string) => string,
+  fail: Fail,
+): number {
+  const value = table[key] ?? fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || !valid(value)) {
+    fail(at(key), `${key} must be ${rule}`);
+  }
+  return value;
+}
+
+/**
+ * Reads a `by = "judge"` check: the stage, the route it asks through, the question, whether
+ * the judge sees the case's key, the batch size, and the known-answer items with their pass
+ * rule. The grader's identity holds everything that could change an answer.
+ */
+function parseJudgeCheck(
+  name: string,
+  table: TomlTable,
+  stages: readonly string[],
+  routes: readonly RouteSettings[],
+  project: string,
+  fail: Fail,
+): Check {
+  const path = `checks.${name}`;
+  const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
+  for (const key of Object.keys(table)) {
+    if (!JUDGE_KEYS.has(key)) {
+      fail(at(key), `unknown judge check setting ${key}`);
+    }
+  }
+  const stage = table.stage;
+  if (typeof stage !== "string" || !stages.includes(stage)) {
+    fail(at("stage"), `${path}.stage must name a declared stage`);
+  }
+  const routeName = table.route;
+  const route = routes.find((entry) => entry.name === routeName);
+  if (typeof routeName !== "string" || route === undefined) {
+    fail(at("route"), `${path}.route must name a [routes.<name>] table`);
+  }
+  const question = table.question;
+  if (typeof question !== "string" || question.trim() === "") {
+    fail(at("question"), `${path}.question must be a non-empty string`);
+  }
+  if (table.key !== undefined && typeof table.key !== "boolean") {
+    fail(at("key"), "key must be true or false");
+  }
+  const batch = numberSetting(
+    table,
+    "batch",
+    1,
+    (n) => Number.isInteger(n) && n >= 1 && n <= 100,
+    "a whole number from 1 to 100",
+    at,
+    fail,
+  );
+  const known = table.known;
+  if (known !== undefined && (typeof known !== "string" || known === "")) {
+    fail(at("known"), "known must name a file of known-answer items");
+  }
+  const pass: PassRule = {
+    share: numberSetting(
+      table,
+      "known_pass",
+      DEFAULT_PASS.share,
+      (n) => n > 0 && n <= 1,
+      "a share above 0 and at most 1",
+      at,
+      fail,
+    ),
+    minPerAnswer: numberSetting(
+      table,
+      "known_min",
+      DEFAULT_PASS.minPerAnswer,
+      (n) => Number.isInteger(n) && n >= 1,
+      "a whole number of items, at least 1",
+      at,
+      fail,
+    ),
+  };
+  const test: JudgeTest = {
+    type: "judge",
+    key: table.key === true,
+    route,
+    question,
+    batch,
+    known: typeof known !== "string" ? null : isAbsolute(known) ? known : join(project, known),
+    pass,
+  };
+  // What could change the judge's answers. The route's name, timeout and key variable cannot,
+  // so they are left out. A fake route is named by its script file, as a real route is by its
+  // model: editing the script, like a provider changing a model, does not make a new judge.
+  const judge = {
+    stage,
+    key: test.key,
+    question,
+    batch,
+    route: {
+      type: route.type,
+      model: route.model,
+      url: route.url,
+      command: route.command === null ? null : [...route.command],
+      script: route.script,
+    },
+  } as Json;
+  const record: CheckRecord = {
+    v: RECORD_VERSION,
+    kind: "check",
+    name,
+    by: "judge",
+    answer: "pass_fail",
+    ask: canonicalJson({ stage, key: test.key, question } as Json),
+    scale: null,
+  };
+  const grader: GraderRecord = {
+    v: RECORD_VERSION,
+    kind: "grader",
+    by: "judge",
+    identity: { judgeCode: JUDGE_CODE_VERSION, prompt: hashText(PROMPT_TEMPLATE), judge },
+  };
+  return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
 }
 
 /**

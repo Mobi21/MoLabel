@@ -9,6 +9,16 @@ import {
   OWN_MEASUREMENT,
   PROJECT_PLACEHOLDER,
 } from "./config.ts";
+import {
+  askJudge,
+  defaultRouteMaker,
+  isJudge,
+  type JudgeCheck,
+  judgeStatus,
+  type RouteMaker,
+  statusText,
+} from "./judge.ts";
+import type { JudgeItem } from "./judge-prompt.ts";
 import { discardedTrials, finishedTrials } from "./plan.ts";
 import {
   canonicalJson,
@@ -19,6 +29,7 @@ import {
   type MeasurementRecord,
   RECORD_VERSION,
   type TrialRecord,
+  type UsageRecord,
   type VerdictRecord,
   type VerdictValue,
 } from "./records.ts";
@@ -192,6 +203,8 @@ export async function answer(
     }
     case "command":
       return askCommand(test, check.stage, content, expected, project, stop);
+    case "judge":
+      throw new Error("a judge check is answered in batches by grade, not one at a time");
   }
 }
 
@@ -249,6 +262,67 @@ export interface GradeSummary {
   readonly measurements: number;
   /** Trials whose measurements stage could not be read, one line each. */
   readonly problems: readonly string[];
+  /** Each judged check, how its judge was checked, and whether grade refused to use it. */
+  readonly judges: readonly {
+    readonly check: string;
+    readonly status: string;
+    readonly refused: boolean;
+  }[];
+  /** Set when a route reported a usage limit and grading stopped. The same command resumes. */
+  readonly limit: { readonly check: string; readonly message: string } | null;
+  /** What this call's judge calls used. A total counts only the calls that reported it. */
+  readonly usage: UsageTotals;
+}
+
+export interface UsageTotals {
+  readonly calls: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly costUsd: number;
+  /** Calls that did not report tokens, and that did not report a cost. */
+  readonly tokensUnknown: number;
+  readonly costUnknown: number;
+}
+
+export function usageTotals(records: readonly UsageRecord[]): UsageTotals {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let costUsd = 0;
+  let tokensUnknown = 0;
+  let costUnknown = 0;
+  for (const record of records) {
+    if (record.inputTokens === null || record.outputTokens === null) {
+      tokensUnknown += 1;
+    }
+    inputTokens += record.inputTokens ?? 0;
+    outputTokens += record.outputTokens ?? 0;
+    if (record.costUsd === null) {
+      costUnknown += 1;
+    } else {
+      costUsd += record.costUsd;
+    }
+  }
+  return { calls: records.length, inputTokens, outputTokens, costUsd, tokensUnknown, costUnknown };
+}
+
+/**
+ * What a judge is shown for one wanted verdict, or the unknown it gets without a call: the
+ * trial wrote no such stage, the output is not stored, or the case has no key to show.
+ */
+function judgeItem(wanted: Wanted, store: Store): JudgeItem | VerdictValue {
+  const { check } = wanted;
+  if (wanted.output === null) {
+    return unknown(`the trial wrote no ${check.stage} stage`);
+  }
+  const output = store.get("output", wanted.output);
+  const content = output === undefined ? undefined : store.readContent(output.record.content);
+  if (content === undefined) {
+    return unknown(`the ${check.stage} output is not in the store`);
+  }
+  if (check.test.key && wanted.case.expected === null) {
+    return unknown(`case ${wanted.case.record.id} has no key`);
+  }
+  return { output: content.toString("utf8"), key: check.test.key ? wanted.case.expected : null };
 }
 
 /**
@@ -292,16 +366,30 @@ export async function grade(
   project: string,
   store: Store,
   stop?: AbortSignal,
+  routes: RouteMaker = defaultRouteMaker,
 ): Promise<GradeSummary> {
   store.commit({
     records: config.checks.flatMap((check) => [check.record, check.grader]),
   });
+  // A judge's verdicts count only once that exact judge has passed its check, so an unchecked
+  // judge is not asked at all.
+  const judges = config.checks.filter(isJudge).map((check) => {
+    const status = judgeStatus(check, store);
+    return { check: check.name, status: statusText(status), refused: status.state !== "passed" };
+  });
+  const refused = new Set(judges.filter((entry) => entry.refused).map((entry) => entry.check));
+  const judged = new Map<
+    string,
+    { check: JudgeCheck; items: { wanted: Wanted; item: JudgeItem }[] }
+  >();
   const counts = { yes: 0, no: 0, unknown: 0, verdicts: 0, alreadyStored: 0, measurements: 0 };
   const problems: string[] = [];
   const work: { wanted: Wanted[]; measurements: MeasurementRecord[] }[] = [];
   // Trials with the same output and key want the same verdict. It is answered once, and
   // this counts the checks on trials it answers.
   const queued = new Map<Hash, number>();
+  // Judged verdicts that need no call, such as for a missing stage.
+  const immediate: VerdictRecord[] = [];
   for (const { trial, case: testCase, variant } of gradedTrials(
     config,
     store.list("trial"),
@@ -309,13 +397,25 @@ export async function grade(
   )) {
     const wanted: Wanted[] = [];
     for (const check of config.checks) {
+      if (refused.has(check.name)) {
+        continue;
+      }
       const verdict = wantedVerdict(check, trial, testCase);
       if (store.has("verdict", verdict.key)) {
         counts.alreadyStored += 1;
       } else {
         const sharing = queued.get(verdict.key);
         queued.set(verdict.key, (sharing ?? 0) + 1);
-        if (sharing === undefined) {
+        if (sharing === undefined && isJudge(check)) {
+          const item = judgeItem(verdict, store);
+          if ("type" in item) {
+            immediate.push({ ...verdict.verdict, value: item });
+          } else {
+            const entry = judged.get(check.name) ?? { check, items: [] };
+            judged.set(check.name, entry);
+            entry.items.push({ wanted: verdict, item });
+          }
+        } else if (sharing === undefined) {
           wanted.push(verdict);
         }
       }
@@ -372,5 +472,70 @@ export async function grade(
   if (failure?.status === "rejected") {
     throw failure.reason;
   }
-  return { graded: counts.yes + counts.no + counts.unknown, ...counts, problems };
+  const tally = (verdicts: readonly VerdictRecord[]): void => {
+    for (const verdict of verdicts) {
+      const answered = queued.get(keyOf(verdict)) ?? 1;
+      counts[verdict.value.type as "yes" | "no" | "unknown"] += answered;
+    }
+    counts.verdicts += verdicts.length;
+  };
+  if (immediate.length > 0) {
+    store.commit({ records: immediate });
+    tally(immediate);
+  }
+
+  // Each judged check's items go to its judge in batches of its batch size. A usage limit
+  // stops new batches; what was answered is stored, and the limited batch is left ungraded.
+  const batches: { check: JudgeCheck; items: { wanted: Wanted; item: JudgeItem }[] }[] = [];
+  for (const { check, items } of judged.values()) {
+    for (let start = 0; start < items.length; start += check.test.batch) {
+      batches.push({ check, items: items.slice(start, start + check.test.batch) });
+    }
+  }
+  const spent: UsageRecord[] = [];
+  let limit: GradeSummary["limit"] = null;
+  let nextBatch = 0;
+  const judgeWorker = async (): Promise<void> => {
+    for (let batch = batches[nextBatch++]; batch !== undefined; batch = batches[nextBatch++]) {
+      if (stop?.aborted || limit !== null) {
+        return;
+      }
+      const result = await askJudge(
+        batch.check,
+        batch.items.map((entry) => entry.item),
+        routes,
+        stop,
+      );
+      if (result.kind === "stopped") {
+        return;
+      }
+      spent.push(...result.usage);
+      if (result.kind === "limit") {
+        store.commit({ records: result.usage });
+        limit ??= { check: batch.check.name, message: result.message };
+        return;
+      }
+      const verdicts = batch.items.map((entry, index): VerdictRecord => {
+        const found = result.verdicts[index];
+        return {
+          ...entry.wanted.verdict,
+          value: found?.value ?? unknown("the judge gave no verdict"),
+          note: found?.note ?? null,
+        };
+      });
+      store.commit({ records: [...verdicts, ...result.usage] });
+      tally(verdicts);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(config.concurrency, batches.length) }, judgeWorker),
+  );
+  return {
+    graded: counts.yes + counts.no + counts.unknown,
+    ...counts,
+    problems,
+    judges,
+    limit,
+    usage: usageTotals(spent),
+  };
 }

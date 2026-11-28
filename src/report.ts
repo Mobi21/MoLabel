@@ -1,5 +1,6 @@
 import { type Case, type Check, type Config, OWN_MEASUREMENT, type Variant } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
+import { isJudge, judgeStatus, statusText } from "./judge.ts";
 import { discardedTrials, finishedTrials, makePlan, trialSlot } from "./plan.ts";
 import {
   type DecisionRecord,
@@ -77,6 +78,8 @@ export function rates(values: readonly VerdictValue[], slots: number): Rates {
  */
 export type ClaimDecision =
   | { readonly state: "no plan" }
+  /** The claim is measured by a judge that has not passed its check, so its verdicts do not count. */
+  | { readonly state: "judge not checked"; readonly status: string }
   | { readonly state: "refused"; readonly difference: string }
   | ({
       readonly state: "decided";
@@ -122,6 +125,8 @@ export interface Report {
   readonly checks: readonly {
     readonly name: string;
     readonly stage: string;
+    /** How a judged check's judge was checked, or null for a code check. */
+    readonly judge: { readonly passed: boolean; readonly status: string } | null;
     readonly variants: readonly ({ readonly variant: string } & Rates)[];
   }[];
   readonly measurements: readonly {
@@ -225,10 +230,18 @@ export function makeReport(
     return { trial, case: testCase, value: verdict?.record.value ?? null };
   }
 
+  // A judge that has not passed its check is not asked, so its slots do not hold the plan up.
+  const judgeOf = new Map(
+    config.checks.filter(isJudge).map((check) => {
+      const status = judgeStatus(check, store);
+      return [check.name, { passed: status.state === "passed", status: statusText(status) }];
+    }),
+  );
   let ungraded = 0;
   const checks = config.checks.map((check) => ({
     name: check.name,
     stage: check.stage,
+    judge: judgeOf.get(check.name) ?? null,
     variants: config.variants.map((variant) => {
       const values: VerdictValue[] = [];
       let slots = 0;
@@ -239,7 +252,9 @@ export function makeReport(
         slots += 1;
         const found = lookup(variant, slot, check);
         if (found?.value === null) {
-          ungraded += 1;
+          if (judgeOf.get(check.name)?.passed !== false) {
+            ungraded += 1;
+          }
         } else if (found !== null) {
           values.push(found.value);
         }
@@ -265,6 +280,10 @@ export function makeReport(
     const right = variantsByName.get(claim.record.right);
     if (check === undefined || left === undefined || right === undefined) {
       throw new Error(`claim ${claim.name} names a check or variant the config does not have`);
+    }
+    const judge = judgeOf.get(check.name);
+    if (judge !== undefined && !judge.passed) {
+      return { state: "judge not checked", status: judge.status };
     }
     let expected = 0;
     const slots: PairedSlot[] = [];
@@ -448,6 +467,9 @@ function claimHeadline(claim: ClaimEntry, report: Report): string {
   if (decision.state === "refused") {
     return `refused: ${decision.difference}.`;
   }
+  if (decision.state === "judge not checked") {
+    return `cannot tell: the judge is not checked, so its verdicts do not count (${decision.status}).`;
+  }
   const effective = decision.effectiveGroups.toFixed(1);
   const weak = decision.weak
     ? ` (weak: ${effective} effective groups; up to ${WEAK_EFFECTIVE_GROUPS} is weak)`
@@ -565,6 +587,9 @@ export function reportText(
   let ungraded = 0;
   for (const check of report.checks) {
     lines.push("", `Check ${check.name}, on stage ${check.stage}`);
+    if (check.judge !== null) {
+      lines.push(`  By a judge: ${check.judge.status}.`);
+    }
     lines.push(
       ...table([
         ["variant", "pass", "", "unknown", "if unknown fail", "if unknown pass", "graded"],

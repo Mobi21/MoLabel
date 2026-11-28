@@ -339,3 +339,34 @@ test("records stored before the discard kind existed still load", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("records stored before the calibration and usage kinds existed still load", () => {
+  const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
+  try {
+    // Rows as the store wrote them before PR7: every kind but the two it added.
+    const db = new DatabaseSync(join(directory, "store.db"));
+    db.exec(
+      "create table record (seq integer primary key autoincrement, kind text not null, key text not null, body text not null, unique (kind, key))",
+    );
+    const insert = db.prepare("insert into record (kind, key, body) values (?, ?, ?)");
+    const added = new Set(["calibration", "usage", "output"]);
+    const old = SAMPLES.filter((sample) => !added.has(sample.kind));
+    for (const sample of old) {
+      insert.run(sample.kind, keyOf(sample), JSON.stringify(sample));
+    }
+    db.close();
+    const store = new Store(directory);
+    for (const sample of old) {
+      assert.deepEqual(store.get(sample.kind, keyOf(sample))?.record, sample);
+    }
+    assert.deepEqual(store.list("calibration"), []);
+    assert.deepEqual(store.list("usage"), []);
+    const fresh = SAMPLES.filter(
+      (sample) => sample.kind === "calibration" || sample.kind === "usage",
+    );
+    assert.equal(store.commit({ records: fresh }).written, 2);
+    store.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
