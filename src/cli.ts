@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import {
   type Claim,
   CONFIG_FILE,
@@ -26,17 +26,15 @@ import { makeReport, type Report, reportText } from "./report.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
 import { Store } from "./store.ts";
 import { LineError, parseToml } from "./toml.ts";
+import { findRepo, GitError, type Repo, resolveRef, workingTreeHash } from "./variants.ts";
 import {
-  findRepo,
-  GitError,
   prepareWorktree,
-  type Repo,
   removeWorktrees,
-  resolveRef,
   SetupError,
   type Worktree,
-  workingTreeHash,
-} from "./variants.ts";
+  WorktreeError,
+  worktreesHome,
+} from "./worktrees.ts";
 
 export const EXIT_OK = 0;
 /**
@@ -94,7 +92,7 @@ const USAGE = `Usage: molabel [--version] [--help]
   compare <ref>   run the cases on the working tree and on a git ref, grade both, and
                   decide each check; exits 3 when the working tree is worse
   --variant       run both sides of compare with that variant's settings
-  clean           remove the git worktrees compare keeps under .molabel/worktrees
+  clean           remove the git worktrees compare made for this project
   --held-out      include held-out cases
   --json          print the same facts as JSON
 `;
@@ -491,7 +489,7 @@ function dependencyText(worktree: Worktree): string {
 
 /**
  * `molabel compare <ref>`. The working tree runs in place and the ref runs in a worktree kept
- * under `.molabel/worktrees/`. Both run the working tree's cases and checks. The missing
+ * in the per-user worktrees folder, outside the repository. Both run the working tree's cases and checks. The missing
  * trials run, both sides are graded, and each check is decided as the working tree against
  * the ref, by the same rule as `report`. It holds the run lock throughout.
  */
@@ -533,6 +531,8 @@ async function compareCommand(
     const worktree = await prepareWorktree({
       repo,
       project,
+      store: join(project, STORE_DIR),
+      home: worktreesHome(),
       ref,
       commit: target.commit,
       setup: loaded.setup,
@@ -540,7 +540,7 @@ async function compareCommand(
       stop: options.stop,
     });
     lines.push(
-      `Worktree for ${ref}: ${relative(project, worktree.folder)}, ${worktree.made ? "made now" : "reused"}; ${dependencyText(worktree)}.`,
+      `Worktree for ${ref}: ${worktree.folder}, ${worktree.made ? "made now" : "reused"}; ${dependencyText(worktree)}.`,
     );
     const note = refConfigNote(worktree, loaded, ref);
     if (note !== null) {
@@ -656,7 +656,10 @@ async function compareCommand(
   }
 }
 
-/** `molabel clean`: removes the worktrees compare keeps. The store is not touched. */
+/**
+ * `molabel clean`: removes the worktrees compare made and recorded for this project, and
+ * names every folder it leaves alone. The store is not touched.
+ */
 function cleanCommand(options: CliOptions): CliResult {
   const project = options.cwd;
   const repo = findRepo(project);
@@ -667,16 +670,23 @@ function cleanCommand(options: CliOptions): CliResult {
       stderr: "",
     };
   }
-  const config = loadConfig(project);
   const lock = takeRunLock(join(project, STORE_DIR));
   try {
-    const removed = removeWorktrees(project, repo, config.link);
-    const where = relative(project, join(project, STORE_DIR));
-    const stdout =
+    const { removed, left } = removeWorktrees({
+      repo,
+      project,
+      store: join(project, STORE_DIR),
+      home: worktreesHome(),
+    });
+    const lines = [
       removed.length === 0
-        ? "No worktrees to remove.\n"
-        : `Removed ${removed.length === 1 ? "1 worktree" : `${removed.length} worktrees`} from ${where}: ${removed.join(", ")}. The store is unchanged.\n`;
-    return { exitCode: EXIT_OK, stdout, stderr: "" };
+        ? "No worktrees to remove."
+        : `Removed ${removed.length === 1 ? "1 worktree" : `${removed.length} worktrees`}: ${removed.join(", ")}. The store is unchanged.`,
+    ];
+    if (left.length > 0) {
+      lines.push("Left alone:", ...left.map((line) => `  ${line}`));
+    }
+    return { exitCode: EXIT_OK, stdout: `${lines.join("\n")}\n`, stderr: "" };
   } finally {
     lock.release();
   }
@@ -753,6 +763,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
     }
     if (error instanceof GitError) {
       return { exitCode: EXIT_USAGE, stdout: "", stderr: `molabel: ${error.message}\n` };
+    }
+    if (error instanceof WorktreeError) {
+      return { exitCode: EXIT_TRIALS_FAILED, stdout: "", stderr: `molabel: ${error.message}\n` };
     }
     if (error instanceof SetupError) {
       return { exitCode: EXIT_TRIALS_FAILED, stdout: "", stderr: `molabel: ${error.message}\n` };

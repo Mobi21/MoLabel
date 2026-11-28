@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,19 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { takeRunLock } from "./lock.ts";
-import {
-  findRepo,
-  GitError,
-  linkFolder,
-  lockState,
-  prepareWorktree,
-  type Repo,
-  removeLink,
-  removeWorktrees,
-  resolveRef,
-  workingTreeHash,
-} from "./variants.ts";
+import { findRepo, GitError, type Repo, resolveRef, workingTreeHash } from "./variants.ts";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -178,161 +165,5 @@ test("hashing leaves git status and the index as they were", async () => {
     assert.ok(readFileSync(join(root, ".git", "index")).equals(index), "the index is unchanged");
     assert.equal(git(root, "stash", "list"), stashes);
     assert.equal(readFileSync(join(root, "agent.mjs"), "utf8"), "staged, then edited\n");
-  });
-});
-
-test("a link is removed without touching its target", () => {
-  const folder = mkdtempSync(join(tmpdir(), "molabel link "));
-  try {
-    const target = join(folder, "main", "node_modules");
-    mkdirSync(join(target, "dep"), { recursive: true });
-    writeFileSync(join(target, "dep", "index.js"), "kept");
-    const link = join(folder, "worktree", "node_modules");
-    // A folder setup made is replaced by the link.
-    mkdirSync(join(link, "stale"), { recursive: true });
-    linkFolder(target, link);
-    assert.ok(lstatSync(link).isSymbolicLink());
-    assert.equal(readFileSync(join(link, "dep", "index.js"), "utf8"), "kept");
-    linkFolder(target, link);
-    assert.equal(removeLink(link), true);
-    assert.equal(existsSync(link), false);
-    assert.equal(readFileSync(join(target, "dep", "index.js"), "utf8"), "kept");
-    assert.equal(removeLink(link), false, "nothing is left to remove");
-    mkdirSync(link);
-    assert.equal(removeLink(link), false, "a real folder is not a link and is left alone");
-    assert.ok(existsSync(link));
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-});
-
-test("lockfiles that differ only in line endings are the same", () => {
-  const folder = mkdtempSync(join(tmpdir(), "molabel lock "));
-  try {
-    mkdirSync(join(folder, "a"));
-    mkdirSync(join(folder, "b"));
-    writeFileSync(join(folder, "a", "package-lock.json"), '{\n  "v": 3\n}\n');
-    writeFileSync(join(folder, "b", "package-lock.json"), '{\r\n  "v": 3\r\n}\r\n');
-    assert.equal(lockState(join(folder, "a")), lockState(join(folder, "b")));
-    writeFileSync(join(folder, "b", "package-lock.json"), '{\r\n  "v": 4\r\n}\r\n');
-    assert.notEqual(lockState(join(folder, "a")), lockState(join(folder, "b")));
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-});
-
-test("a worktree is made, reused, and made again when deleted or broken", async () => {
-  await withRepo(async (root, repo) => {
-    mkdirSync(join(root, "node_modules", "dep"), { recursive: true });
-    writeFileSync(join(root, "node_modules", "dep", "index.js"), "main's");
-    const { commit } = resolveRef(repo, "HEAD");
-    const prepare = () =>
-      prepareWorktree({
-        repo,
-        project: root,
-        ref: "HEAD",
-        commit,
-        setup: null,
-        link: ["node_modules"],
-      });
-
-    // As compare does: the lock makes the store folder, with the .gitignore that hides it.
-    takeRunLock(join(root, ".molabel")).release();
-    const first = await prepare();
-    assert.equal(first.made, true);
-    assert.deepEqual(first.dependencies, { how: "linked", folders: ["node_modules"] });
-    assert.equal(readFileSync(join(first.project, "agent.mjs"), "utf8"), "console.log(1);\n");
-    assert.ok(lstatSync(join(first.project, "node_modules")).isSymbolicLink());
-    // The user's git status does not list the worktrees.
-    assert.equal(git(root, "status", "--porcelain=v1", "--untracked-files=all"), "");
-
-    writeFileSync(join(first.project, "agent.mjs"), "edited in the worktree\n");
-    const second = await prepare();
-    assert.equal(second.made, false);
-    assert.equal(
-      readFileSync(join(second.project, "agent.mjs"), "utf8"),
-      "console.log(1);\n",
-      "a reused worktree is reset to the ref",
-    );
-
-    rmSync(first.folder, { recursive: true, force: true });
-    const third = await prepare();
-    assert.equal(third.made, true, "a deleted worktree is made again");
-    assert.ok(existsSync(join(third.project, "agent.mjs")));
-
-    rmSync(join(third.folder, ".git"));
-    const fourth = await prepare();
-    assert.equal(fourth.made, true, "a worktree with no .git is made again");
-    assert.ok(existsSync(join(fourth.project, "agent.mjs")));
-    assert.equal(
-      readFileSync(join(root, "node_modules", "dep", "index.js"), "utf8"),
-      "main's",
-      "remaking a worktree leaves the linked folder alone",
-    );
-
-    assert.equal(removeWorktrees(root, repo, ["node_modules"]).length, 1);
-    assert.equal(existsSync(fourth.folder), false);
-    assert.equal(readFileSync(join(root, "node_modules", "dep", "index.js"), "utf8"), "main's");
-    assert.doesNotMatch(git(root, "worktree", "list"), /worktrees/);
-  });
-});
-
-test("setup runs when the lockfiles differ or linking fails, and again when they change", async () => {
-  await withRepo(async (root, repo) => {
-    const runs = join(root, "..", `${repo.root.split(/[\\/]/).at(-1)}-setup-runs`);
-    const setup = [
-      process.execPath,
-      "-e",
-      `const fs = require("fs"); fs.mkdirSync("node_modules", { recursive: true }); fs.writeFileSync("node_modules/installed", "1"); fs.appendFileSync(${JSON.stringify(runs)}, "x");`,
-    ];
-    try {
-      writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3,"old":true}\n');
-      git(root, "commit", "-q", "-am", "old lockfile");
-      const old = resolveRef(repo, "HEAD");
-      writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3}\n');
-      git(root, "commit", "-q", "-am", "new lockfile");
-      mkdirSync(join(root, "node_modules"));
-      const prepare = (commit: string) =>
-        prepareWorktree({
-          repo,
-          project: root,
-          ref: "HEAD~1",
-          commit,
-          setup,
-          link: ["node_modules"],
-        });
-
-      const first = await prepare(old.commit);
-      assert.deepEqual(first.dependencies, { how: "setup ran" });
-      assert.match(first.linkProblem ?? "", /lockfiles differ/);
-      assert.ok(!lstatSync(join(first.project, "node_modules")).isSymbolicLink());
-      assert.equal(readFileSync(runs, "utf8"), "x");
-
-      assert.deepEqual((await prepare(old.commit)).dependencies, { how: "set up already" });
-      assert.equal(readFileSync(runs, "utf8"), "x", "setup runs once per lockfile");
-
-      // The ref moves to a commit whose lockfile equals the main checkout's: it is linked.
-      const now = resolveRef(repo, "HEAD");
-      const linked = await prepare(now.commit);
-      assert.equal(linked.dependencies.how, "linked");
-      assert.ok(lstatSync(join(linked.project, "node_modules")).isSymbolicLink());
-
-      // Back to the old lockfile: the link goes, setup runs again, and the main checkout's
-      // folder is not what setup wrote into.
-      assert.deepEqual((await prepare(old.commit)).dependencies, { how: "setup ran" });
-      assert.equal(readFileSync(runs, "utf8"), "xx");
-      assert.equal(existsSync(join(root, "node_modules", "installed")), false);
-
-      // With nothing to link from, linking fails and setup runs.
-      rmSync(join(root, "node_modules"), { recursive: true });
-      const unlinkable = await prepare(now.commit);
-      assert.deepEqual(unlinkable.dependencies, { how: "setup ran" });
-      assert.match(
-        unlinkable.linkProblem ?? "",
-        /linking failed: the main checkout has no node_modules/,
-      );
-    } finally {
-      rmSync(runs, { force: true });
-    }
   });
 });

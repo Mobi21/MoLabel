@@ -10,6 +10,8 @@
 //                again as attempt 2: none of the discarded trials is reused
 //   clean        molabel clean removes the worktree and leaves node_modules alone
 //
+// The worktrees go to a temporary home through MOLABEL_WORKTREES, never the user's cache.
+//
 //   node scripts/compare-test.mjs
 import { execFileSync, spawn } from "node:child_process";
 import {
@@ -99,10 +101,12 @@ function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
+const home = mkdtempSync(join(tmpdir(), "molabel-compare-home-"));
+
 function molabel(project, args, env = {}) {
   const child = spawn(process.execPath, [BIN, ...args], {
     cwd: project,
-    env: { ...process.env, ...env },
+    env: { ...process.env, MOLABEL_WORKTREES: home, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
@@ -181,11 +185,13 @@ try {
     `exit ${first.code}; ${claim?.trim()}`,
   );
   const worktreeLine = first.stdout.split("\n").find((line) => line.startsWith("Worktree for"));
-  const folder = join(project, worktreeLine?.match(/: (\S+), made now/)?.[1] ?? "missing");
+  const folder = worktreeLine?.match(/^Worktree for \S+: (.+), made now;/)?.[1] ?? "missing";
   const linked = lstatSync(join(folder, "node_modules"), { throwIfNoEntry: false });
   check(
-    "the worktree's node_modules is a link to the main checkout's",
-    linked?.isSymbolicLink() === true && /node_modules linked/.test(worktreeLine ?? ""),
+    "the worktree is in the worktrees home, outside the project, and its node_modules is a link",
+    folder.startsWith(home) &&
+      linked?.isSymbolicLink() === true &&
+      /node_modules linked/.test(worktreeLine ?? ""),
     worktreeLine ?? "no worktree line",
   );
   check(
@@ -255,5 +261,6 @@ try {
 } finally {
   rmSync(project, { recursive: true, force: true });
   rmSync(edits, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 }
 process.exit(results.length === 8 && results.every(Boolean) ? 0 : 1);
