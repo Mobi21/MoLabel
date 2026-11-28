@@ -18,6 +18,8 @@ import {
 import type { Store } from "./store.ts";
 
 const STDERR_TAIL = 2000;
+/** How long to wait for stderr to close after a command's tree is ended. */
+const END_GRACE_MS = 2000;
 
 export interface TrialResult {
   readonly trial: TrialRecord;
@@ -35,7 +37,8 @@ interface Ended {
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
   readonly startError: Error | null;
-  readonly timedOut: boolean;
+  /** Why molabel ended the command, when it did not end by itself. */
+  readonly cut: "timeout" | "stopped" | null;
   readonly stderr: string;
 }
 
@@ -57,34 +60,98 @@ function trialEnvironment(task: Task, input: string, output: string): NodeJS.Pro
   };
 }
 
+/**
+ * Ends a command and everything it started, including processes whose parent has already
+ * exited. On POSIX the command leads its own process group, so the group is signalled. On
+ * Windows there are no groups, so the tree is found by parent process id, keeping only
+ * processes created after the command started so that a reused id is not followed.
+ */
+function endTree(pid: number, startedAt: number): Promise<void> {
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+    return Promise.resolve();
+  }
+  const script = `
+$since = [DateTimeOffset]::FromUnixTimeMilliseconds(${startedAt - 100}).UtcDateTime
+for ($round = 0; $round -lt 3; $round++) {
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate |
+    Where-Object { $_.CreationDate -and $_.CreationDate.ToUniversalTime() -ge $since })
+  $tree = @{ ${pid} = $true }
+  do {
+    $grew = $false
+    foreach ($p in $all) {
+      if ($tree.ContainsKey([int]$p.ParentProcessId) -and -not $tree.ContainsKey([int]$p.ProcessId)) {
+        $tree[[int]$p.ProcessId] = $true
+        $grew = $true
+      }
+    }
+  } while ($grew)
+  $live = @($all | Where-Object { $tree.ContainsKey([int]$_.ProcessId) })
+  if ($live.Count -eq 0) { break }
+  $live | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}`;
+  return new Promise((resolve) => {
+    const killer = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.once("error", () => resolve());
+    killer.once("close", () => resolve());
+  });
+}
+
 function start(
   argv: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  stop: AbortSignal | undefined,
 ): Promise<Ended> {
   return new Promise((resolve) => {
     const [command, ...args] = argv;
     let stderr = "";
-    let timedOut = false;
+    let cut: Ended["cut"] = null;
     let settled = false;
+    let grace: NodeJS.Timeout | undefined;
+    const startedAt = Date.now();
     const child = spawn(command as string, args, {
       cwd,
       env,
       stdio: ["ignore", "ignore", "pipe"],
+      detached: process.platform !== "win32",
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-    const finish = (ended: Omit<Ended, "timedOut" | "stderr">): void => {
+    const finish = (ended: Omit<Ended, "cut" | "stderr">): void => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(timer);
-      resolve({ ...ended, timedOut, stderr });
+      clearTimeout(grace);
+      stop?.removeEventListener("abort", onStop);
+      resolve({ ...ended, cut, stderr });
     };
+    // A process that survives the kill could hold stderr open for ever, so stop waiting.
+    const end = (why: "timeout" | "stopped"): void => {
+      if (cut !== null || settled) {
+        return;
+      }
+      cut = why;
+      const ended = child.pid === undefined ? Promise.resolve() : endTree(child.pid, startedAt);
+      void ended.then(() => {
+        if (settled) {
+          return;
+        }
+        grace = setTimeout(() => {
+          child.stderr?.destroy();
+          finish({ code: null, signal: null, startError: null });
+        }, END_GRACE_MS);
+      });
+    };
+    const onStop = (): void => end("stopped");
+    const timer = setTimeout(() => end("timeout"), timeoutMs);
+    stop?.addEventListener("abort", onStop);
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-STDERR_TAIL);
@@ -98,7 +165,7 @@ function failureReason(ended: Ended, command: string, timeoutMs: number): string
   if (ended.startError !== null) {
     return `could not start ${command}: ${ended.startError.message}`;
   }
-  if (ended.timedOut) {
+  if (ended.cut === "timeout") {
     return `timed out after ${timeoutMs / 1000} s`;
   }
   if (ended.code === 0) {
@@ -112,14 +179,16 @@ function failureReason(ended: Ended, command: string, timeoutMs: number): string
 /**
  * Runs one trial. The command starts in an empty folder holding only the case input, with no
  * shell and its input closed. It writes one file per stage, named after the stage, into
- * MOLABEL_OUTPUT. The case key is never written anywhere it can see.
+ * MOLABEL_OUTPUT. The case key is never written anywhere it can see. Returns null when `stop`
+ * ended the command, because a stopped trial says nothing about the variant.
  */
 export async function runTrial(
   task: Task,
   config: Config,
   project: string,
   evaluation: Hash,
-): Promise<TrialResult> {
+  stop?: AbortSignal,
+): Promise<TrialResult | null> {
   const folder = mkdtempSync(join(tmpdir(), "molabel-trial-"));
   try {
     const input = join(folder, "input");
@@ -132,7 +201,11 @@ export async function runTrial(
       folder,
       trialEnvironment(task, input, output),
       config.timeoutMs,
+      stop,
     );
+    if (ended.cut === "stopped") {
+      return null;
+    }
 
     let status: TrialStatus = "complete";
     let reason = failureReason(ended, argv[0] as string, config.timeoutMs);
@@ -194,7 +267,8 @@ export async function runTrial(
 /**
  * Saves the plan with its cases and variants, then runs every task with at most
  * `config.concurrency` at once. Each trial is committed by this process as soon as it ends,
- * before the next task starts in its place.
+ * before the next task starts in its place. When `stop` is aborted, the running commands are
+ * ended, their trials are not stored, and no more tasks start.
  */
 export async function runPlan(
   plan: Plan,
@@ -202,6 +276,7 @@ export async function runPlan(
   project: string,
   store: Store,
   onStored: (trial: TrialRecord, task: Task) => void = () => {},
+  stop?: AbortSignal,
 ): Promise<RunSummary> {
   const contents: string[] = [];
   for (const entry of config.cases) {
@@ -223,7 +298,13 @@ export async function runPlan(
   let next = 0;
   const worker = async (): Promise<void> => {
     for (let task = plan.tasks[next++]; task !== undefined; task = plan.tasks[next++]) {
-      const result = await runTrial(task, config, project, plan.evaluation);
+      if (stop?.aborted) {
+        return;
+      }
+      const result = await runTrial(task, config, project, plan.evaluation, stop);
+      if (result === null) {
+        return;
+      }
       store.commit({
         contents: result.outputs.map((output) => output.content),
         records: [...result.outputs.map((output) => output.record), result.trial],

@@ -12,6 +12,8 @@ export const EXIT_OK = 0;
 export const EXIT_TRIALS_FAILED = 1;
 export const EXIT_USAGE = 64;
 export const EXIT_CONFIG = 78;
+/** Stopped by Ctrl+C. Running the same command again resumes. */
+export const EXIT_STOPPED = 130;
 
 /** The store's folder inside the project. */
 export const STORE_DIR = ".molabel";
@@ -27,6 +29,8 @@ export interface CliOptions {
   readonly cwd: string;
   /** Called with one line each time a trial is stored. */
   readonly progress?: (line: string) => void;
+  /** Aborted to stop a run: the running commands are ended and their trials not stored. */
+  readonly stop?: AbortSignal;
 }
 
 const USAGE = `Usage: molabel [--version] [--help]
@@ -120,12 +124,19 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
     const store = new Store(join(project, STORE_DIR));
     try {
       let stored = 0;
-      ran = await runPlan(plan, config, project, store, (trial, task) => {
-        stored += 1;
-        options.progress?.(
-          `[${stored}/${plan.tasks.length}] ${task.variant.name} ${task.case.record.id} trial ${task.n} attempt ${task.attempt}: ${trial.status}${trial.reason === null ? "" : ` (${trial.reason})`}`,
-        );
-      });
+      ran = await runPlan(
+        plan,
+        config,
+        project,
+        store,
+        (trial, task) => {
+          stored += 1;
+          options.progress?.(
+            `[${stored}/${plan.tasks.length}] ${task.variant.name} ${task.case.record.id} trial ${task.n} attempt ${task.attempt}: ${trial.status}${trial.reason === null ? "" : ` (${trial.reason})`}`,
+          );
+        },
+        options.stop,
+      );
     } finally {
       store.close();
     }
@@ -133,6 +144,14 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
   const stdout = flags.has("--json")
     ? `${JSON.stringify(planFacts(plan, ran), null, 2)}\n`
     : planText(plan, ran);
+  if (options.stop?.aborted && ran !== null) {
+    return {
+      exitCode: EXIT_STOPPED,
+      stdout,
+      stderr: `molabel: stopped after storing ${ran.ran} trials. Run the same command to resume.
+`,
+    };
+  }
   const exitCode = ran !== null && ran.failed > 0 ? EXIT_TRIALS_FAILED : EXIT_OK;
   return { exitCode, stdout, stderr: "" };
 }
