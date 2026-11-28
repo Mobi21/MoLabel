@@ -144,7 +144,8 @@ export interface ClaimRecord {
 }
 
 /**
- * What two variants in a comparison must share. Its hash is `TrialRecord.evaluation`.
+ * What two variants in a comparison must share. A plan stores all of it. Only `run` and
+ * `stages` go into `TrialRecord.evaluation`: see `evaluationHash`.
  * `run` is the command as written, with `{project}` unreplaced, so a variant that runs in
  * another checkout shares it.
  */
@@ -298,9 +299,14 @@ function identityOf(record: AnyRecord): Json {
   }
 }
 
-/** The hash stored on each trial as `evaluation`. */
+/**
+ * The hash stored on each trial as `evaluation`. It covers only what changes how a trial
+ * runs: the command and the stages. The cases and checks are left out, because a trial
+ * already names its own case and a check only grades. So adding a case runs that case
+ * alone, and adding or rewording a check reruns nothing.
+ */
 export function evaluationHash(settings: EvaluationSettings): Hash {
-  return hashJson(settings);
+  return hashJson({ run: settings.run, stages: settings.stages });
 }
 
 export function keyOf(record: AnyRecord): Hash {

@@ -132,3 +132,27 @@ test("held-out cases are planned only when asked for", async () => {
   // Both plans share evaluation settings, so trials of the shared cases are reused.
   assert.equal(withHeldOut.evaluation, without.evaluation);
 });
+
+test("adding a case leaves the trials of the other cases done", async () => {
+  const before = await load();
+  const stored = makePlan(before, [], { heldOut: false }).tasks.map((task) =>
+    trial(before, {
+      variant: before.variants.findIndex((variant) => variant.key === task.variant.key),
+      case: before.cases.findIndex((entry) => entry.key === task.case.key),
+      n: task.n,
+      attempt: 1,
+      status: "complete",
+    }),
+  );
+  const after = await withProject(
+    {
+      "molabel.toml": configText({ run: ["node", "agent.mjs"] }),
+      "cases.jsonl": `${CASES_TEXT.trimEnd()}\n{"id":"added","input":"9+9"}\n`,
+    },
+    loadConfig,
+  );
+  const plan = makePlan(after, stored, { heldOut: false });
+  assert.equal(plan.trials.done, stored.length);
+  assert.equal(plan.trials.toRun, after.variants.length);
+  assert.ok(plan.tasks.every((task) => task.case.record.id === "added"));
+});
