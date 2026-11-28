@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Evidence } from "./stats.ts";
 
 /** Bumped when a shape changes. A later version may add fields, and old records must still load. */
 export const RECORD_VERSION = 1;
@@ -201,6 +202,37 @@ export interface RunRecord {
   readonly claimsFile: Hash;
 }
 
+/**
+ * One look: the evidence a finished plan gave one comparison, which is a check and an ordered
+ * pair of variants. A finished plan's trials and verdicts can no longer change, so it has one
+ * look per comparison however many claims read it, and the first report that reaches it
+ * stores it. It holds no claim's outcome: each claim decides from `evidence` with its own
+ * `improve_by` and `regress_by`. Later reports count these records to say how many final
+ * results a comparison has had. Added after the first version of the store; records written
+ * before it still load.
+ */
+export interface DecisionRecord {
+  readonly v: number;
+  readonly kind: "decision";
+  readonly plan: Hash;
+  /** Key of the check the comparison is measured by. */
+  readonly check: Hash;
+  /**
+   * Key of the grader whose verdicts were read. A changed grader, such as a new version of
+   * the check code, answers again, so its look is a new one and is not read from the old.
+   */
+  readonly grader: Hash;
+  /** Keys of the left and right variant records. */
+  readonly left: Hash;
+  readonly right: Hash;
+  /**
+   * The slot counts, the group sizes, whether every verdict is unknown, and the estimate and
+   * 95% interval of left minus right as a share: with unknowns as 0.5, and counted against
+   * "better" and against "worse".
+   */
+  readonly evidence: Evidence;
+}
+
 export type AnyRecord =
   | CaseRecord
   | VariantRecord
@@ -212,7 +244,8 @@ export type AnyRecord =
   | MeasurementRecord
   | ClaimRecord
   | PlanRecord
-  | RunRecord;
+  | RunRecord
+  | DecisionRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -229,6 +262,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "claim",
   "plan",
   "run",
+  "decision",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -322,6 +356,15 @@ function identityOf(record: AnyRecord): Json {
       };
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
+    case "decision":
+      // The evidence is left out: a finished plan gives one look per comparison.
+      return {
+        plan: record.plan,
+        check: record.check,
+        grader: record.grader,
+        left: record.left,
+        right: record.right,
+      };
   }
 }
 

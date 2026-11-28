@@ -14,7 +14,10 @@ import { Store } from "../dist/store.js";
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const FIXTURE = fileURLToPath(new URL("../fixtures/toy-agent", import.meta.url));
 
-function molabel(project, args) {
+/** The fixture's claim sloppy-holds-up is a final "worse", so report exits with code 3. */
+const EXIT_REGRESSION = 3;
+
+function molabel(project, args, codes = [0]) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       cwd: project,
@@ -30,7 +33,7 @@ function molabel(project, args) {
     });
     child.once("error", reject);
     child.once("close", (code) =>
-      code === 0
+      codes.includes(code)
         ? resolve(stdout)
         : reject(new Error(`molabel ${args.join(" ")} exited ${code}\n${stderr}`)),
     );
@@ -70,9 +73,11 @@ try {
     `${graded.graded} graded: ${graded.yes} yes, ${graded.no} no, ${graded.unknown} unknown, in ${graded.verdicts} verdicts; ${graded.measurements} measurements`,
   );
 
-  const text = await molabel(project, ["report"]);
+  const text = await molabel(project, ["report"], [EXIT_REGRESSION]);
   console.log(text.replace(/^/gm, "    "));
-  const row = (variant) => text.split("\n").find((line) => line.trim().startsWith(`${variant} `));
+  // A row of the check table, not a claim line that also starts with the variant name.
+  const row = (variant) =>
+    text.split("\n").find((line) => new RegExp(`^ {2}${variant} +\\d`).test(line));
   check(
     "report shows careful 50 of 50 and sloppy 40 of 50",
     /^ {2}careful +50\/50 +100\.0% /.test(row("careful") ?? "") &&
@@ -80,7 +85,7 @@ try {
     `${row("careful")?.trim()} | ${row("sloppy")?.trim()}`,
   );
 
-  const report = JSON.parse(await molabel(project, ["report", "--json"]));
+  const report = JSON.parse(await molabel(project, ["report", "--json"], [EXIT_REGRESSION]));
   const correct = report.checks.find((entry) => entry.name === "correct");
   const careful = correct.variants.find((entry) => entry.variant === "careful");
   const sloppy = correct.variants.find((entry) => entry.variant === "sloppy");

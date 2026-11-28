@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, loadConfig } from "./config.ts";
 import { type GradeSummary, grade } from "./grade.ts";
-import { LockedError, takeRunLock } from "./lock.ts";
+import { LockedError, type RunLock, takeRunLock } from "./lock.ts";
 import { makePlan, type Plan } from "./plan.ts";
 import type { TrialRecord } from "./records.ts";
 import { makeReport, reportText } from "./report.ts";
@@ -19,6 +19,11 @@ export const EXIT_CONFIG = 78;
 export const EXIT_LOCKED = 75;
 /** Stopped by Ctrl+C. Running the same command again resumes. */
 export const EXIT_STOPPED = 130;
+/**
+ * `report` found a claim whose final result is "worse", not weak. Interim, weak and "cannot
+ * tell" results never give it.
+ */
+export const EXIT_REGRESSION = 3;
 
 /** The store's folder inside the project. */
 export const STORE_DIR = ".molabel";
@@ -36,6 +41,11 @@ export interface CliOptions {
   readonly progress?: (line: string) => void;
   /** Aborted to stop a run: the running commands are ended and their trials not stored. */
   readonly stop?: AbortSignal;
+  /**
+   * Takes the run lock for `report`, `takeRunLock` by default. A test passes its own to act
+   * between the report's first read and its lock, as another process could.
+   */
+  readonly reportLock?: (directory: string) => RunLock;
 }
 
 const USAGE = `Usage: molabel [--version] [--help]
@@ -46,7 +56,8 @@ const USAGE = `Usage: molabel [--version] [--help]
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
   grade           answer the checks that stored trials are missing; runs no trial
-  report          pass rates per variant and check, and measurement means
+  report          each claim's decision, pass rates per variant and check, and
+                  measurement means; exits 3 when a claim's final result is worse
   --held-out      include held-out cases
   --json          print the same facts as JSON
 `;
@@ -229,15 +240,51 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
   }
 }
 
+/**
+ * Prints the report. A look reached for the first time is stored, so later reports can count
+ * the final results of each comparison. A report with nothing new to store only reads and
+ * takes no lock. Otherwise it takes the run lock, stores the new looks, a look another report
+ * stored first being skipped by its key, and makes the report again under the lock, so the
+ * counts it prints are the stored ones. If another molabel holds the lock, the report is
+ * printed from what it read and says its final results are not recorded yet.
+ */
 function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
   const config = loadConfig(options.cwd);
-  const report = withStoredRecords(options.cwd, (store) =>
-    makeReport(config, store, { heldOut: flags.has("--held-out") }),
-  );
+  const heldOut = { heldOut: flags.has("--held-out") };
+  let unrecorded: string | undefined;
+  const report = withStoredRecords(options.cwd, (store) => {
+    const first = makeReport(config, store, heldOut);
+    if (store === null || first.toRecord.length === 0) {
+      return first;
+    }
+    let lock: RunLock;
+    try {
+      lock = (options.reportLock ?? takeRunLock)(join(options.cwd, STORE_DIR));
+    } catch (error) {
+      if (!(error instanceof LockedError)) {
+        throw error;
+      }
+      unrecorded = `${first.toRecord.length} final results are not recorded yet, because another molabel holds the project, so the final-result counts shown are of recorded results only. The next report records them.`;
+      return first;
+    }
+    try {
+      store.commit({ records: first.toRecord });
+      return makeReport(config, store, heldOut);
+    } finally {
+      lock.release();
+    }
+  });
+  const { toRecord, ...shown } = report;
   const stdout = flags.has("--json")
-    ? `${JSON.stringify(report, null, 2)}\n`
-    : reportText(report, config);
-  return { exitCode: EXIT_OK, stdout, stderr: "" };
+    ? `${JSON.stringify({ ...shown, unrecorded: toRecord.length }, null, 2)}\n`
+    : reportText(report, config, { unrecorded });
+  const regression = report.claims.list.some(
+    (claim) =>
+      claim.decision.state === "decided" &&
+      claim.decision.result === "worse" &&
+      !claim.decision.weak,
+  );
+  return { exitCode: regression ? EXIT_REGRESSION : EXIT_OK, stdout, stderr: "" };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions): Promise<CliResult> {

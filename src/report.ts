@@ -1,8 +1,27 @@
-import { type Config, OWN_MEASUREMENT } from "./config.ts";
+import { type Case, type Check, type Config, OWN_MEASUREMENT, type Variant } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
 import { finishedTrials, makePlan, trialSlot } from "./plan.ts";
-import type { Hash, VerdictValue } from "./records.ts";
-import type { Store } from "./store.ts";
+import {
+  type DecisionRecord,
+  type EvaluationSettings,
+  evaluationHash,
+  type Hash,
+  type PlanSlot,
+  RECORD_VERSION,
+  RUNNER_PROTOCOL,
+  type VerdictValue,
+} from "./records.ts";
+import {
+  type Decision,
+  decideFrom,
+  gatherEvidence,
+  MAX_MISSING_PERCENT,
+  MIN_EFFECTIVE_GROUPS,
+  type PairedSlot,
+  type SideCounts,
+  WEAK_EFFECTIVE_GROUPS,
+} from "./stats.ts";
+import type { Store, Stored } from "./store.ts";
 
 export interface Rates {
   /** Expected slots for this variant and check. */
@@ -51,11 +70,32 @@ export function rates(values: readonly VerdictValue[], slots: number): Rates {
   };
 }
 
+/**
+ * What a report says about one claim. "no plan": no run saved the plan the config gives, so
+ * there is no fixed set of expected slots to decide on. "refused": the two variants' trials
+ * did not run under the same evaluation settings. "decided": the rule ran.
+ */
+export type ClaimDecision =
+  | { readonly state: "no plan" }
+  | { readonly state: "refused"; readonly difference: string }
+  | ({
+      readonly state: "decided";
+      /**
+       * Final results stored for this check and pair of variants, across plans. A look this
+       * report found but has not stored is not counted.
+       */
+      readonly finals: number;
+      /** Whether this plan's look at the comparison is stored. Never on an interim result. */
+      readonly recorded: boolean;
+    } & Decision);
+
 export interface Report {
   readonly plan: Hash;
   /** Whether a `run --go` saved this plan. */
   readonly planSaved: boolean;
   readonly cases: { readonly included: number; readonly heldOutLeftOut: number };
+  /** What keeps the plan from being finished: trials to run or retry, and slots to grade. */
+  readonly unfinished: { readonly trials: number; readonly ungraded: number };
   readonly claims: {
     /** Hash of the claims this report reads. */
     readonly current: Hash;
@@ -70,8 +110,15 @@ export interface Report {
       readonly right: string;
       readonly improveBy: number;
       readonly regressBy: number;
+      readonly decision: ClaimDecision;
     }[];
   };
+  /**
+   * Looks this report reached that are not stored yet, one per plan, check and pair of
+   * variants however many claims read it. The command stores them under the run lock and
+   * makes the report again; a report with none to store only reads.
+   */
+  readonly toRecord: readonly DecisionRecord[];
   readonly checks: readonly {
     readonly name: string;
     readonly stage: string;
@@ -87,10 +134,64 @@ export interface Report {
   }[];
 }
 
+/** One verdict as the counts of a slot's side. A part check will give one count per part. */
+function sideCounts(value: VerdictValue): SideCounts {
+  switch (value.type) {
+    case "yes":
+      return { yes: 1, no: 0, unknown: 0 };
+    case "no":
+      return { yes: 0, no: 1, unknown: 0 };
+    case "unknown":
+      return { yes: 0, no: 0, unknown: 1 };
+    default:
+      throw new Error(
+        `a ${value.type} verdict cannot measure a claim; only yes, no or unknown can`,
+      );
+  }
+}
+
 /**
- * Pass rates per variant and check, over the slots of the plan the config gives, and the
- * mean of each measurement per variant. It only reads. Held-out cases are left out unless
- * `heldOut` is set. It makes no decision.
+ * Null when both variants' trials ran under one evaluation hash. Otherwise what differs,
+ * named from the saved plans' evaluation settings where they are known. A variant declares
+ * its settings, so the run command, the stages and the runner protocol are what it must not
+ * change.
+ */
+export function evaluationDifference(
+  left: { readonly variant: string; readonly evaluations: ReadonlySet<Hash> },
+  right: { readonly variant: string; readonly evaluations: ReadonlySet<Hash> },
+  settingsOf: (hash: Hash) => EvaluationSettings | undefined,
+): string | null {
+  for (const side of [left, right]) {
+    if (side.evaluations.size > 1) {
+      return `the trials of ${side.variant} ran under ${side.evaluations.size} different evaluation settings`;
+    }
+  }
+  const [leftHash] = left.evaluations;
+  const [rightHash] = right.evaluations;
+  if (leftHash === undefined || rightHash === undefined || leftHash === rightHash) {
+    return null;
+  }
+  const a = settingsOf(leftHash);
+  const b = settingsOf(rightHash);
+  const which =
+    a === undefined || b === undefined
+      ? `evaluation settings ${leftHash.slice(0, 12)} and ${rightHash.slice(0, 12)}`
+      : JSON.stringify(a.run) !== JSON.stringify(b.run)
+        ? `run command ${JSON.stringify(a.run)} against ${JSON.stringify(b.run)}`
+        : JSON.stringify(a.stages) !== JSON.stringify(b.stages)
+          ? `stages ${JSON.stringify(a.stages)} against ${JSON.stringify(b.stages)}`
+          : `a runner protocol other than version ${RUNNER_PROTOCOL}`;
+  return `${left.variant} and ${right.variant} ran under different evaluation settings: ${which}`;
+}
+
+/**
+ * Pass rates per variant and check, the mean of each measurement per variant, and a decision
+ * for each claim. It only reads; the final results it reaches for the first time are in
+ * `toRecord`, for the command to store. Held-out cases are left out unless `heldOut` is set.
+ *
+ * The decision pairs slots of the plan a run saved, read from the store, so the expected slots
+ * are the ones the run set out to fill. The plan used is the one the config gives now: its
+ * key covers its slots, so when it is stored the stored slots are these slots.
  */
 export function makeReport(
   config: Config,
@@ -103,10 +204,27 @@ export function makeReport(
     trials.map((entry) => entry.record),
     options,
   );
+  const saved = store?.get("plan", plan.key);
   const finished = finishedTrials(trials, plan.evaluation);
   const verdicts = new Map((store?.list("verdict") ?? []).map((entry) => [entry.key, entry]));
   const cases = new Map(plan.cases.map((entry) => [entry.key, entry]));
 
+  /** A slot's finished trial on a variant, and its verdict when it has been graded. */
+  function lookup(
+    variant: Variant,
+    slot: PlanSlot,
+    check: Check,
+  ): { trial: Stored<"trial">; case: Case; value: VerdictValue | null } | null {
+    const testCase = cases.get(slot.case);
+    const trial = finished.get(trialSlot(variant.key, slot.case, slot.n));
+    if (testCase === undefined || trial === undefined) {
+      return null;
+    }
+    const verdict = verdicts.get(wantedVerdict(check, trial, testCase).key);
+    return { trial, case: testCase, value: verdict?.record.value ?? null };
+  }
+
+  let ungraded = 0;
   const checks = config.checks.map((check) => ({
     name: check.name,
     stage: check.stage,
@@ -114,23 +232,109 @@ export function makeReport(
       const values: VerdictValue[] = [];
       let slots = 0;
       for (const slot of plan.record.slots) {
-        const testCase = cases.get(slot.case);
-        if (slot.check !== check.key || testCase === undefined) {
+        if (slot.check !== check.key || !cases.has(slot.case)) {
           continue;
         }
         slots += 1;
-        const trial = finished.get(trialSlot(variant.key, slot.case, slot.n));
-        if (trial === undefined) {
-          continue;
-        }
-        const verdict = verdicts.get(wantedVerdict(check, trial, testCase).key);
-        if (verdict !== undefined) {
-          values.push(verdict.record.value);
+        const found = lookup(variant, slot, check);
+        if (found?.value === null) {
+          ungraded += 1;
+        } else if (found !== null) {
+          values.push(found.value);
         }
       }
       return { variant: variant.name, ...rates(values, slots) };
     }),
   }));
+  const unfinished = { trials: plan.trials.toRun + plan.trials.toRetry, ungraded };
+
+  const settingsOf = (hash: Hash): EvaluationSettings | undefined =>
+    store?.list("plan").find((entry) => evaluationHash(entry.record.evaluation) === hash)?.record
+      .evaluation;
+  const stored = (store?.list("decision") ?? []).map((entry) => entry.record);
+  const toRecord: DecisionRecord[] = [];
+  const planFinished = unfinished.trials === 0 && unfinished.ungraded === 0;
+  const variantsByName = new Map(config.variants.map((variant) => [variant.name, variant]));
+  const claimDecision = (claim: Config["claims"][number]): ClaimDecision => {
+    if (saved === undefined) {
+      return { state: "no plan" };
+    }
+    const check = config.checks.find((entry) => entry.name === claim.record.measure);
+    const left = variantsByName.get(claim.record.left);
+    const right = variantsByName.get(claim.record.right);
+    if (check === undefined || left === undefined || right === undefined) {
+      throw new Error(`claim ${claim.name} names a check or variant the config does not have`);
+    }
+    let expected = 0;
+    const slots: PairedSlot[] = [];
+    const evaluations = { left: new Set<Hash>(), right: new Set<Hash>() };
+    for (const slot of saved.record.slots) {
+      if (slot.check !== check.key) {
+        continue;
+      }
+      expected += 1;
+      const a = lookup(left, slot, check);
+      const b = lookup(right, slot, check);
+      if (a?.value == null || b?.value == null) {
+        continue;
+      }
+      evaluations.left.add(a.trial.record.evaluation);
+      evaluations.right.add(b.trial.record.evaluation);
+      slots.push({
+        group: a.case.record.group,
+        family: slot.family,
+        case: slot.case,
+        n: slot.n,
+        stage: slot.stage,
+        check: check.key,
+        left: sideCounts(a.value),
+        right: sideCounts(b.value),
+      });
+    }
+    const difference = evaluationDifference(
+      { variant: left.name, evaluations: evaluations.left },
+      { variant: right.name, evaluations: evaluations.right },
+      settingsOf,
+    );
+    if (difference !== null) {
+      return { state: "refused", difference };
+    }
+    // Every look at this check and ordered pair of variants counts, whatever grader or plan
+    // it was made under. The evidence is read only from the look made under this plan and
+    // this grader.
+    const comparison = (record: DecisionRecord): boolean =>
+      record.check === check.key && record.left === left.key && record.right === right.key;
+    const thisLook = (record: DecisionRecord): boolean =>
+      record.plan === saved.key && record.grader === check.graderKey && comparison(record);
+    // A finished plan's look is decided from its stored evidence when there is some, so every
+    // claim on this comparison reads one look, whatever order the claims come in.
+    const look = planFinished ? stored.find(thisLook) : undefined;
+    const pending = planFinished ? toRecord.find(thisLook) : undefined;
+    const evidence = look?.evidence ?? pending?.evidence ?? gatherEvidence(expected, slots);
+    if (planFinished && look === undefined && pending === undefined) {
+      toRecord.push({
+        v: RECORD_VERSION,
+        kind: "decision",
+        plan: saved.key,
+        check: check.key,
+        grader: check.graderKey,
+        left: left.key,
+        right: right.key,
+        evidence,
+      });
+    }
+    const decision: Decision = decideFrom(evidence, {
+      finished: planFinished,
+      improveBy: claim.record.improveBy,
+      regressBy: claim.record.regressBy,
+    });
+    return {
+      state: "decided",
+      finals: stored.filter(comparison).length,
+      recorded: look !== undefined,
+      ...decision,
+    };
+  };
 
   // The finished trials of each variant in this report's cases and repeats.
   const inScope = new Map<Hash, string>();
@@ -180,20 +384,23 @@ export function makeReport(
     plan: plan.key,
     planSaved: store?.has("plan", plan.key) ?? false,
     cases: { included: plan.cases.length, heldOutLeftOut: plan.heldOutLeftOut },
+    unfinished,
     claims: {
       current: config.claimsFile,
       atRunStart,
       changed: atRunStart !== null && atRunStart !== config.claimsFile,
-      list: config.claims.map(({ name, record }) => ({
-        name,
-        text: record.text,
-        measure: record.measure,
-        left: record.left,
-        right: record.right,
-        improveBy: record.improveBy,
-        regressBy: record.regressBy,
+      list: config.claims.map((claim) => ({
+        name: claim.name,
+        text: claim.record.text,
+        measure: claim.record.measure,
+        left: claim.record.left,
+        right: claim.record.right,
+        improveBy: claim.record.improveBy,
+        regressBy: claim.record.regressBy,
+        decision: claimDecision(claim),
       })),
     },
+    toRecord,
     checks,
     measurements,
   };
@@ -217,7 +424,100 @@ function table(rows: readonly (readonly string[])[]): string[] {
   );
 }
 
-export function reportText(report: Report, config: Config): string {
+/** A share as signed percentage points, such as +12.5. */
+function points(share: number): string {
+  const rounded = (share * 100).toFixed(1);
+  return share > 0 && rounded !== "0.0" ? `+${rounded}` : rounded === "-0.0" ? "0.0" : rounded;
+}
+
+type ClaimEntry = Report["claims"]["list"][number];
+
+/** The first line of a claim: its result, and beside a "cannot tell", the reason. */
+function claimHeadline(claim: ClaimEntry, report: Report): string {
+  const decision = claim.decision;
+  if (decision.state === "no plan") {
+    return "no decision: no run has saved this plan. molabel run --go saves it.";
+  }
+  if (decision.state === "refused") {
+    return `refused: ${decision.difference}.`;
+  }
+  const effective = decision.effectiveGroups.toFixed(1);
+  const weak = decision.weak
+    ? ` (weak: ${effective} effective groups; up to ${WEAK_EFFECTIVE_GROUPS} is weak)`
+    : "";
+  if (decision.result === "interim") {
+    const { trials, ungraded } = report.unfinished;
+    const left = [
+      trials > 0 ? `${trials} trials to run` : null,
+      ungraded > 0 ? `${ungraded} slots to grade` : null,
+    ].filter((part) => part !== null);
+    return `interim, no decision until the plan finishes: ${left.join(" and ")}.`;
+  }
+  if (decision.result === "better") {
+    return `better${weak}: ${claim.left} beats ${claim.right} on ${claim.measure}.`;
+  }
+  if (decision.result === "worse") {
+    return `worse${weak}: ${claim.left} is worse than ${claim.right} on ${claim.measure}.`;
+  }
+  switch (decision.reason) {
+    case "incomplete": {
+      const missing = decision.expected - decision.paired;
+      const share = ((100 * missing) / decision.expected).toFixed(1);
+      return `cannot tell: incomplete. ${missing} of ${decision.expected} slots (${share}%) lack a verdict on one variant or both, and at most ${MAX_MISSING_PERCENT}% may.`;
+    }
+    case "too few cases":
+      return `cannot tell: too few cases. ${effective} effective groups, and ${MIN_EFFECTIVE_GROUPS} are needed.`;
+    case "too many unknown verdicts": {
+      const against = decision.againstUnknowns;
+      return against === null
+        ? "cannot tell: too many unknown verdicts. Every verdict is unknown."
+        : `cannot tell: too many unknown verdicts. Counted against the result, the interval is ${points(against.low)} to ${points(against.high)} points.`;
+    }
+    case null: {
+      const bar =
+        claim.improveBy === 0 && claim.regressBy === 0
+          ? "the interval includes no difference"
+          : `the interval is not above ${points(claim.improveBy)} or below ${points(-claim.regressBy)} points`;
+      return `cannot tell${weak}: ${bar}.`;
+    }
+  }
+}
+
+/** The second line of a claim: the estimate, its interval and what it rests on. */
+function claimDetail(claim: ClaimEntry): string | null {
+  const decision = claim.decision;
+  if (decision.state !== "decided") {
+    return null;
+  }
+  const parts: string[] = [];
+  if (decision.interval !== null) {
+    const { estimate, low, high } = decision.interval;
+    parts.push(
+      `${claim.left} minus ${claim.right}: ${points(estimate)} points, 95% interval ${points(low)} to ${points(high)}`,
+    );
+  }
+  if (decision.paired > 0) {
+    parts.push(
+      `${decision.sizes.groups} groups (${decision.effectiveGroups.toFixed(1)} effective)`,
+    );
+  }
+  const comparison = `${claim.left} against ${claim.right} on ${claim.measure}`;
+  parts.push(
+    `${decision.paired} of ${decision.expected} slots paired`,
+    decision.result === "interim"
+      ? `${decision.finals} final results so far for ${comparison}`
+      : decision.recorded
+        ? `final result ${decision.finals} for ${comparison}`
+        : `this final result is not recorded yet; ${decision.finals} recorded final results for ${comparison}`,
+  );
+  return parts.join("; ");
+}
+
+export function reportText(
+  report: Report,
+  config: Config,
+  options: { readonly unrecorded?: string | undefined } = {},
+): string {
   const lines: string[] = [];
   const short = (hash: Hash | null): string => (hash === null ? "none" : hash.slice(0, 12));
   if (report.claims.changed) {
@@ -238,6 +538,22 @@ export function reportText(report: Report, config: Config): string {
   }
   if (config.checks.length === 0) {
     lines.push("No checks are configured. Add a [checks.<name>] table to molabel.toml.");
+  }
+  if (report.claims.list.length > 0) {
+    lines.push("", "Claims");
+    for (const claim of report.claims.list) {
+      lines.push(`  ${claim.name}: ${claimHeadline(claim, report)}`);
+      const detail = claimDetail(claim);
+      if (detail !== null) {
+        lines.push(`    ${detail}`);
+      }
+    }
+    lines.push(
+      "  The 95% level holds for one planned look only. Each final result after the first for the same comparison is another look, and nothing corrects for it.",
+    );
+    if (options.unrecorded !== undefined) {
+      lines.push(`  ${options.unrecorded}`);
+    }
   }
   let ungraded = 0;
   for (const check of report.checks) {
