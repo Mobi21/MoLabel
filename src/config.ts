@@ -15,6 +15,8 @@ import {
   RECORD_VERSION,
   type VariantRecord,
 } from "./records.ts";
+import { parseRoutes } from "./routes/settings.ts";
+import type { RouteSettings } from "./routes/types.ts";
 import { LineError, parseToml, type TomlTable, type TomlValue } from "./toml.ts";
 
 export const CONFIG_FILE = "molabel.toml";
@@ -59,6 +61,7 @@ const TOP_LEVEL_KEYS = new Set([
   "inputs",
   "setup",
   "link",
+  "routes",
 ]);
 const CHECK_KEYS = new Set(["stage", "type", "key", "value", "fields", "command", "timeout"]);
 /** The settings each type of check takes, besides `stage`, `type` and `key`. */
@@ -148,6 +151,8 @@ export interface Config {
   readonly setup: readonly string[] | null;
   /** Folders, relative to the project, linked into a worktree from the main checkout. */
   readonly link: readonly string[];
+  /** The model routes `[routes.<name>]` names. Running and code checks never use them. */
+  readonly routes: readonly RouteSettings[];
   readonly evaluation: EvaluationSettings;
 }
 
@@ -415,6 +420,7 @@ export function loadConfig(project: string): Config {
     inputs,
     setup,
     link,
+    routes: parseRoutes(root.routes, project, fail),
     evaluation: {
       run,
       stages,

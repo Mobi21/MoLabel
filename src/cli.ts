@@ -9,6 +9,7 @@ import {
   STORE_FOLDER,
   type Variant,
 } from "./config.ts";
+import { doctor, doctorText, routesToCheck } from "./doctor.ts";
 import { type GradeSummary, grade } from "./grade.ts";
 import { LockedError, type RunLock, StoreFolderError, takeRunLock } from "./lock.ts";
 import { discardedTrials, makePlan, type Plan } from "./plan.ts";
@@ -23,6 +24,7 @@ import {
   type VariantRecord,
 } from "./records.ts";
 import { makeReport, type Report, reportText } from "./report.ts";
+import { DEFAULT_ROUTES, projectRoutes } from "./routes/index.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
 import { Store } from "./store.ts";
 import { LineError, parseToml } from "./toml.ts";
@@ -82,6 +84,8 @@ export interface CliOptions {
    * between the report's first read and its lock, as another process could.
    */
   readonly reportLock?: (directory: string) => RunLock;
+  /** The environment doctor reads PATH and key variables from, process.env by default. */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 const USAGE = `Usage: molabel [--version] [--help]
@@ -90,6 +94,7 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel report [--held-out] [--json]
        molabel compare <ref> [--variant <name>] [--held-out] [--json]
        molabel clean
+       molabel doctor [--fresh] [--json]
 
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
@@ -100,6 +105,8 @@ const USAGE = `Usage: molabel [--version] [--help]
                   decide each check; exits 3 when the working tree is worse
   --variant       run both sides of compare with that variant's settings
   clean           remove the git worktrees compare made for this project
+  doctor          find the model routes on this machine, ask each a test question,
+                  and suggest a judge and a fallback; cached until --fresh
   --held-out      include held-out cases
   --json          print the same facts as JSON
 `;
@@ -110,6 +117,7 @@ const FLAGS: Record<string, ReadonlySet<string>> = {
   report: new Set(["--held-out", "--json"]),
   compare: new Set(["--held-out", "--json"]),
   clean: new Set(),
+  doctor: new Set(["--fresh", "--json"]),
 };
 
 function packageVersion(): string {
@@ -730,6 +738,25 @@ function cleanCommand(options: CliOptions): CliResult {
   }
 }
 
+/**
+ * Checks the routes molabel.toml names, if any, and the default ones. Exits 1 when no route is
+ * ready. Needs no other setting in molabel.toml.
+ */
+async function doctorCommand(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
+  const routes = routesToCheck(projectRoutes(options.cwd), DEFAULT_ROUTES);
+  const result = await doctor({
+    routes,
+    fresh: flags.has("--fresh"),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  });
+  const exitCode = result.rows.some((row) => row.status === "ready") ? EXIT_OK : EXIT_TRIALS_FAILED;
+  const stdout = flags.has("--json")
+    ? `${JSON.stringify(result, null, 2)}
+`
+    : doctorText(result);
+  return { exitCode, stdout, stderr: "" };
+}
+
 /** Splits `compare` arguments into the ref, the variant `--variant` names, and the flags. */
 function compareArguments(
   rest: readonly string[],
@@ -781,6 +808,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   try {
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "doctor") {
+      return await doctorCommand(flags, options);
     }
     if (first === "clean") {
       return cleanCommand(options);

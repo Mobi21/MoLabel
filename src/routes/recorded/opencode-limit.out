@@ -1,0 +1,1 @@
+{"type":"error","timestamp":1795903450838,"sessionID":"ses_constructed","error":{"type":"provider.rate-limit","message":"Usage limit reached for opencode-go. Resets in 3h 12m."}}

@@ -76,6 +76,14 @@ export function worktreesHome(
     }
     return resolve(override);
   }
+  return join(userCacheFolder(env, platform), "worktrees");
+}
+
+/** MoLabel's folder in the user's cache folder. */
+export function userCacheFolder(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const absolute = (value: string | undefined) =>
     value !== undefined && isAbsolute(value) ? value : null;
   const home = homedir();
@@ -85,7 +93,7 @@ export function worktreesHome(
       : platform === "darwin"
         ? join(home, "Library", "Caches")
         : (absolute(env.XDG_CACHE_HOME) ?? join(home, ".cache"));
-  return join(cache, "molabel", "worktrees");
+  return join(cache, "molabel");
 }
 
 /** The folder in `home` for this project's worktrees, named by a hash of the project's path. */
