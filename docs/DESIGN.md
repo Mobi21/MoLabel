@@ -57,6 +57,12 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 - **Ending a command.** A timeout ends the command and every process it started, including ones whose parent has already exited. On POSIX the command runs in its own process group and the group is killed. On Windows, which has no process groups, the processes it started are found by parent process id, keeping only those created after the command started, and ended; this takes about half a second. A process that leaves the group by itself, with `setsid` for example, is not found. After the kill molabel waits at most 2 seconds more for the command's stderr to close.
 - **Stopping molabel.** Ctrl+C ends every running command the same way, stores none of their trials, and exits with code 130. A second Ctrl+C exits at once. A hard kill of molabel ends nothing by itself: on POSIX its commands keep running until they end; on Windows Node ends the commands molabel started, but not processes they started detached. Their trial folders stay in the system's temporary folder. None of their trials were stored, so the next run does them again.
 
+## What the runner does not do
+
+- **It does not sandbox the run command.** Molabel never hands the key to the command, but the command is the project's own code and runs with the user's file access, so it could read the cases file or the store. If that matters, keep keys out of reach of the system under test, for example by pointing `cases` at a file the command is not given a path to.
+- **It does not notice edits to the project's code.** Until PR5 adds a hash of the project's files to a variant, editing the project's code does not make stored trials stale. After such an edit, results from before and after it can mix.
+- **It does not retry exhausted trials when the timeout is raised.** The timeout is not part of a trial's evaluation hash, so raising it does not retry trials that already used all their attempts.
+
 ## Speed
 
 Keys are hashes, so inserts land all over the index. Writing 100,000 verdicts in groups of 1,000 took a median of 1,497 ms on the development machine. The same rows written with bare `node:sqlite` took 1,077 ms. `npm run perf:store` repeats the measurement.
