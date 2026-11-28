@@ -227,7 +227,7 @@ export function readMeasurements(
     if (name.startsWith(OWN_MEASUREMENT)) {
       return `measurement ${name}: names starting with ${OWN_MEASUREMENT} are molabel's own`;
     }
-    records.push({ v: RECORD_VERSION, kind: "measurement", trial: trial.key, name, value });
+    records.push({ v: RECORD_VERSION, kind: "measurement", trial: trial.key, name, value, stage });
   }
   return records;
 }

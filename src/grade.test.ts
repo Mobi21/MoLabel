@@ -377,3 +377,86 @@ writeFileSync(join(process.env.MOLABEL_OUTPUT, "usage"), input === "bad" ? "[1]"
     },
   );
 });
+
+/** Reports cost 1 in the usage stage and cost 2 in the billing stage. */
+const TWO_STAGE_AGENT = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "x");
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "usage"), JSON.stringify({ cost: 1 }));
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "billing"), JSON.stringify({ cost: 2 }));
+`;
+
+function measuredFrom(stage: string): string {
+  return configText("", '["answer", "usage", "billing"]').replace(
+    "concurrency = 2",
+    `concurrency = 2\nmeasurements = "${stage}"`,
+  );
+}
+
+async function costMean(directory: string): Promise<unknown> {
+  const report = JSON.parse(await cli(directory, "report", "--json"));
+  const cost = report.measurements.find((entry: { name: string }) => entry.name === "cost");
+  return cost?.variants.map((row: { mean: number | null; trials: number }) => [
+    row.mean,
+    row.trials,
+  ]);
+}
+
+test("switching the measurements stage reports the new stage's numbers", async () => {
+  await withProject(
+    {
+      "molabel.toml": measuredFrom("usage"),
+      "cases.jsonl": casesText([{ id: "a", input: "x" }]),
+      "agent.mjs": TWO_STAGE_AGENT,
+    },
+    async (directory) => {
+      await cli(directory, "run", "--go");
+      assert.equal((await gradeJson(directory)).measurements, 1);
+      assert.deepEqual(await costMean(directory), [[1, 1]]);
+
+      writeFileSync(join(directory, "molabel.toml"), measuredFrom("billing"));
+      assert.equal((await gradeJson(directory)).measurements, 1);
+      assert.deepEqual(await costMean(directory), [[2, 1]]);
+
+      // Switching back needs no new read: the usage stage's numbers are still stored.
+      writeFileSync(join(directory, "molabel.toml"), measuredFrom("usage"));
+      assert.equal((await gradeJson(directory)).measurements, 0);
+      assert.deepEqual(await costMean(directory), [[1, 1]]);
+    },
+  );
+});
+
+test("measurements stored without a stage still load and report", async () => {
+  await withProject(
+    {
+      "molabel.toml": measuredFrom("usage"),
+      "cases.jsonl": casesText([{ id: "a", input: "x" }]),
+      "agent.mjs": TWO_STAGE_AGENT,
+    },
+    async (directory) => {
+      await cli(directory, "run", "--go");
+      // A project measurement as PR3 first stored it: no stage, so its source is not known.
+      const store = new Store(join(directory, ".molabel"));
+      try {
+        const trial = store.list("trial")[0];
+        assert.ok(trial !== undefined);
+        store.commit({
+          records: [{ v: 1, kind: "measurement", trial: trial.key, name: "cost", value: 99 }],
+        });
+        assert.equal(store.list("measurement").length, 2);
+      } finally {
+        store.close();
+      }
+      // molabel's own wall time never had a stage, and still reports.
+      const before = JSON.parse(await cli(directory, "report", "--json"));
+      assert.deepEqual(
+        before.measurements.map((entry: { name: string }) => entry.name),
+        ["molabel.wall_s"],
+      );
+      // Grading reads the stage again and stores the number with its stage.
+      assert.equal((await gradeJson(directory)).measurements, 1);
+      assert.deepEqual(await costMean(directory), [[1, 1]]);
+    },
+  );
+});

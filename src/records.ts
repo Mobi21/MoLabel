@@ -125,6 +125,11 @@ export interface MeasurementRecord {
   readonly trial: Hash;
   readonly name: string;
   readonly value: number;
+  /**
+   * The stage a project measurement was read from. Absent on molabel's own measurements, and
+   * on project measurements stored before this field was added, whose stage is not known.
+   */
+  readonly stage?: string;
 }
 
 /** A sentence that names one measure and two variants. */
@@ -295,7 +300,10 @@ function identityOf(record: AnyRecord): Json {
         grader: record.grader,
       };
     case "measurement":
-      return { trial: record.trial, name: record.name };
+      // Without a stage the identity is as before the field, so those keys do not move.
+      return record.stage === undefined
+        ? { trial: record.trial, name: record.name }
+        : { trial: record.trial, name: record.name, stage: record.stage };
     case "claim":
       return {
         text: record.text,

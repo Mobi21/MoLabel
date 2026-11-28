@@ -33,7 +33,7 @@ A check that cannot run, because its command crashed or timed out or the stage i
 
 Claims go in `[claims.<name>]` tables with `text`, `measure` (a check name), `left` and `right` (variant names), and optionally `improve_by` and `regress_by`. If you edit them after a run has started, the report says so in its first line.
 
-The run command can report numbers, such as cost, in a stage named by `measurements = "<stage>"`, as a JSON object. MoLabel also records each trial's time as `molabel.wall_s`.
+The run command can report numbers, such as cost, in a stage named by `measurements = "<stage>"`, as a JSON object. The report shows the numbers from the stage named now. MoLabel also records each trial's time as `molabel.wall_s`.
 
 `fixtures/toy-agent` is a small example project.
 

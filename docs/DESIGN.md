@@ -27,7 +27,7 @@ Each record carries a version number, `v`. A later version may add a field, and 
 | `check`       | One question asked of an output                | `name`, `by`, `answer`, `ask`, `scale`                                     |
 | `grader`      | Whoever answers a check                        | `by`, `identity`                                                           |
 | `verdict`     | One grader's answer to one check               | `check`, `outputs`, `context`, `grader`                                    |
-| `measurement` | A named number for one trial                   | `trial`, `name`                                                            |
+| `measurement` | A named number for one trial                   | `trial`, `name`, and `stage` when it has one                               |
 | `claim`       | A sentence naming one measure and two variants | `text`, `measure`, `left`, `right`, `improveBy`, `regressBy`, `claimsFile` |
 | `plan`        | What a run set out to do                       | `evaluation`, `variants`, `slots`                                          |
 | `run`         | One `run --go` that started                    | `plan`, `evaluation`, `claimsFile`                                         |
@@ -78,8 +78,8 @@ A plan is a pure function of the config and the stored trials. Adding a check gi
 
 A measurement is a named number for one trial.
 
-- **From the project.** `measurements = "<stage>"` names a declared stage in which the run command writes a JSON object of numbers, such as `{"cost_usd": 0.04}`. `grade` reads it and stores one record per name, so naming the stage later needs no rerun. A stage that is not such an object is listed and stores nothing for that trial.
-- **From molabel.** Each trial's wall-clock time, from starting its command to its end, is stored as `molabel.wall_s` with the trial. Names starting with `molabel.` are molabel's own.
+- **From the project.** `measurements = "<stage>"` names a declared stage in which the run command writes a JSON object of numbers, such as `{"cost_usd": 0.04}`. `grade` reads it and stores one record per name, with the stage it came from, so naming the stage later needs no rerun. The stage is part of the record's identity, so switching `measurements` to another stage that reports the same name stores that stage's number beside the first, and the report shows only numbers from the stage named now. A stage that is not such an object is listed and stores nothing for that trial. Project measurements stored before the stage was recorded have none; the report leaves them out, and the next `grade` reads the stage again.
+- **From molabel.** Each trial's wall-clock time, from starting its command to its end, is stored as `molabel.wall_s` with the trial and no stage. Names starting with `molabel.` are molabel's own.
 
 ## Report
 

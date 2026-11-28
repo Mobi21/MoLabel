@@ -133,3 +133,13 @@ test("a trial's evaluation hash names the runner protocol, the command and the s
   );
   assert.notEqual(evaluationHash({ ...settings, stages: ["other"] }), evaluationHash(settings));
 });
+
+test("a measurement's stage is part of its key, and one without a stage keeps its old key", () => {
+  const sample = SAMPLES.find((record) => record.kind === "measurement");
+  assert.ok(sample?.kind === "measurement");
+  assert.equal(sample.stage, undefined);
+  const usage = { ...sample, stage: "usage" };
+  assert.notEqual(keyOf(usage), keyOf(sample));
+  assert.notEqual(keyOf({ ...sample, stage: "billing" }), keyOf(usage));
+  assert.equal(keyOf({ ...usage, value: 7 }), keyOf(usage));
+});

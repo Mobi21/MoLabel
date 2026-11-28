@@ -1,4 +1,4 @@
-import type { Config } from "./config.ts";
+import { type Config, OWN_MEASUREMENT } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
 import { finishedTrials, makePlan, trialSlot } from "./plan.ts";
 import type { Hash, VerdictValue } from "./records.ts";
@@ -144,10 +144,15 @@ export function makeReport(
       }
     }
   }
+  // Molabel's own measurements, and the project's from the stage the config names now.
   const sums = new Map<string, Map<string, { total: number; trials: number }>>();
   for (const { record } of store?.list("measurement") ?? []) {
     const variant = inScope.get(record.trial);
-    if (variant === undefined) {
+    const current =
+      record.stage === undefined
+        ? record.name.startsWith(OWN_MEASUREMENT)
+        : record.stage === config.measurements;
+    if (variant === undefined || !current) {
       continue;
     }
     const byVariant = sums.get(record.name) ?? new Map();
