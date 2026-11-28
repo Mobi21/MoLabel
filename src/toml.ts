@@ -16,13 +16,13 @@ export interface TomlDocument {
   readonly lines: ReadonlyMap<string, number>;
 }
 
-/** A problem in a file, named by the file and the line it is on. */
+/** A problem in a file, named by the file and the line it is on, when it is on one. */
 export class LineError extends Error {
   readonly file: string;
-  readonly line: number;
+  readonly line: number | null;
 
-  constructor(file: string, line: number, detail: string) {
-    super(`${file}:${line}: ${detail}`);
+  constructor(file: string, line: number | null, detail: string) {
+    super(line === null ? `${file}: ${detail}` : `${file}:${line}: ${detail}`);
     this.file = file;
     this.line = line;
   }
