@@ -60,11 +60,25 @@ function killAfterFirstGroup(directory, waitMs) {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "write", directory], {
       stdio: ["ignore", "pipe", "inherit"],
     });
+    let ready = false;
+    let killRequested = false;
     child.once("error", reject);
     child.stdout.once("data", () => {
-      setTimeout(() => child.kill("SIGKILL"), waitMs);
+      ready = true;
+      setTimeout(() => {
+        killRequested = child.kill("SIGKILL");
+      }, waitMs);
     });
-    child.once("exit", resolve);
+    child.once("exit", (code, signal) => {
+      // The writer loops forever, so the only acceptable ending is our own kill.
+      if (!ready) {
+        reject(new Error(`the writer exited (code ${code}) before its first group`));
+      } else if (!killRequested || signal !== "SIGKILL") {
+        reject(new Error(`the writer ended by itself: code ${code}, signal ${signal}`));
+      } else {
+        resolve();
+      }
+    });
   });
 }
 

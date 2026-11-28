@@ -11,7 +11,7 @@ import {
   type VariantRecord,
 } from "./records.ts";
 import { SAMPLES } from "./samples.test-data.ts";
-import { Store } from "./store.ts";
+import { Store, writeAll } from "./store.ts";
 
 function withStore(run: (store: Store, directory: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
@@ -87,18 +87,55 @@ test("content is stored once and read back byte for byte", () => {
   });
 });
 
-test("an output whose content file is missing is not returned", () => {
+test("a group with an output whose content was never stored is refused whole", () => {
   withStore((store) => {
     const orphan = output("never written");
     const kept = output("written");
-    store.commit({ contents: ["written"], records: [orphan, kept] });
+    assert.throws(
+      () => store.commit({ contents: ["written"], records: [kept, orphan] }),
+      /is not stored/,
+    );
+    assert.equal(store.count("output"), 0);
+  });
+});
+
+test("an output whose content file has gone missing is not returned", () => {
+  withStore((store, directory) => {
+    const lost = output("lost later");
+    const kept = output("kept");
+    store.commit({ contents: ["lost later", "kept"], records: [lost, kept] });
+    rmSync(join(directory, "objects", lost.content.slice(0, 2), lost.content));
     assert.equal(store.count("output"), 2);
-    assert.equal(store.get("output", keyOf(orphan)), undefined);
+    assert.equal(store.get("output", keyOf(lost)), undefined);
     assert.deepEqual(
       store.list("output").map((stored) => stored.key),
       [keyOf(kept)],
     );
   });
+});
+
+test("a retry is stored beside the failed attempt it replaces", () => {
+  withStore((store) => {
+    const trial = SAMPLES.find((record) => record.kind === "trial");
+    assert.ok(trial?.kind === "trial");
+    const failed = { ...trial, status: "failed", stages: [], reason: "timeout" } as const;
+    const retry = { ...trial, attempt: 1 };
+    assert.equal(store.commit({ records: [failed] }).written, 1);
+    assert.equal(store.commit({ records: [retry] }).written, 1);
+    assert.equal(store.get("trial", keyOf(failed))?.record.status, "failed");
+    assert.equal(store.get("trial", keyOf(retry))?.record.status, "complete");
+  });
+});
+
+test("every byte is written when a write call takes only part of what it is given", () => {
+  const taken: number[] = [];
+  const bytes = Buffer.from("0123456789");
+  writeAll(7, bytes, (_file, _bytes, offset, length) => {
+    taken.push(offset);
+    return Math.min(3, length);
+  });
+  assert.deepEqual(taken, [0, 3, 6, 9]);
+  assert.throws(() => writeAll(7, bytes, () => 0), /no progress/);
 });
 
 test("a failed group stores none of its records", () => {
@@ -123,7 +160,7 @@ test("a store reopened from disk holds what was written", () => {
   const directory = mkdtempSync(join(tmpdir(), "molabel-store-"));
   try {
     const first = new Store(directory);
-    first.commit({ records: [...SAMPLES] });
+    first.commit({ records: SAMPLES.filter((sample) => sample.kind !== "output") });
     first.close();
     const second = new Store(directory);
     assert.equal(

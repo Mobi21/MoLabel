@@ -54,9 +54,32 @@ export interface CommitResult {
   readonly contents: readonly Hash[];
 }
 
+export type WriteChunk = (
+  file: number,
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+) => number;
+
+/** Writes every byte. A single write call may take fewer bytes than it was given. */
+export function writeAll(file: number, bytes: Uint8Array, write: WriteChunk = writeSync): void {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = write(file, bytes, offset, bytes.length - offset);
+    if (written <= 0) {
+      throw new Error(`write made no progress at byte ${offset} of ${bytes.length}`);
+    }
+    offset += written;
+  }
+}
+
 /**
  * An append-only log of records in one SQLite file, with one file per stored content.
- * Nothing is updated or deleted. One process writes at a time.
+ * Nothing is updated or deleted.
+ *
+ * What is guaranteed, and tested by killing a writer: a group of records is stored whole or
+ * not at all, and a stored output always has its content file. This holds when the process
+ * is killed. It is not a promise about a power cut.
  */
 export class Store {
   readonly #db: DatabaseSync;
@@ -64,7 +87,7 @@ export class Store {
   readonly #insert: StatementSync;
   readonly #select: StatementSync;
   readonly #selectKind: StatementSync;
-  #pid = 0;
+  #temporaries = 0;
 
   constructor(directory: string) {
     mkdirSync(directory, { recursive: true });
@@ -89,7 +112,7 @@ export class Store {
     return join(this.#objects, hash.slice(0, 2), hash);
   }
 
-  /** Writes one content file and flushes it before returning. Writing the same content twice is a no-op. */
+  /** Writes one content file and flushes it. Writing the same content twice is a no-op. */
   #writeContent(content: string | Uint8Array): Hash {
     const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
     const hash = hashText(bytes);
@@ -98,11 +121,11 @@ export class Store {
       return hash;
     }
     mkdirSync(join(this.#objects, hash.slice(0, 2)), { recursive: true });
-    this.#pid += 1;
-    const temporary = `${path}.${process.pid}.${this.#pid}.tmp`;
+    this.#temporaries += 1;
+    const temporary = `${path}.${process.pid}.${this.#temporaries}.tmp`;
     const file = openSync(temporary, "w");
     try {
-      writeSync(file, bytes);
+      writeAll(file, bytes);
       fsyncSync(file);
     } finally {
       closeSync(file);
@@ -112,19 +135,23 @@ export class Store {
   }
 
   /**
-   * Stores a group of records as one unit: after a crash either all of them are there or
-   * none. Content files are written and flushed first, so a stored row never names a
-   * missing file.
+   * Stores a group of records as one unit. The write lock is taken first, so two processes
+   * cannot interleave. Content files are then written and flushed, and every output in the
+   * group must have its content file before any row is stored.
    */
   commit(group: {
     readonly contents?: readonly (string | Uint8Array)[];
     readonly records: readonly AnyRecord[];
   }): CommitResult {
-    const contents = (group.contents ?? []).map((content) => this.#writeContent(content));
     let written = 0;
+    let contents: Hash[] = [];
     this.#db.exec("begin immediate");
     try {
+      contents = (group.contents ?? []).map((content) => this.#writeContent(content));
       for (const record of group.records) {
+        if (record.kind === "output" && !existsSync(this.#contentPath(record.content))) {
+          throw new Error(`output names content ${record.content}, which is not stored`);
+        }
         const result = this.#insert.run(record.kind, keyOf(record), JSON.stringify(record));
         written += Number(result.changes);
       }
@@ -136,7 +163,7 @@ export class Store {
     return { written, contents };
   }
 
-  /** An output whose content file is missing is treated as not stored. */
+  /** An output whose content file has gone missing is treated as not stored. */
   #visible(record: AnyRecord): boolean {
     return record.kind !== "output" || existsSync(this.#contentPath(record.content));
   }
@@ -165,6 +192,7 @@ export class Store {
     return found;
   }
 
+  /** Rows of a kind, including any output whose content file has gone missing. */
   count(kind: RecordKind): number {
     const row = this.#db.prepare("select count(*) as n from record where kind = ?").get(kind);
     return Number(row?.n ?? 0);

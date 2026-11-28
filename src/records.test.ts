@@ -5,15 +5,15 @@ import { SAMPLES } from "./samples.test-data.ts";
 
 // Pinned keys. A change here means stored records would no longer be found under their old names.
 const PINNED: Record<string, string> = {
-  case: "d78c038443ccb59a64e226be31c66a7571178ec654d5c8067fdebff7aed73788",
+  case: "63d40e40ab82713e1c7bff0f17bef511aa8428c2633ee6087a4a2849cedadccd",
   variant: "7b903464c39927eda0c45682bb6982e43b2adb235f3b1fa9e518ad8947004aad",
   output: "f63cc8edc5a9c1247aae0654480b537b553d1ba28616d628cb7bc5c6d157373e",
-  trial: "552b3efc503f721ce2dc176cbe77050a263410e620fd5f03c8bf1c7e29b5fb89",
+  trial: "f43939e737d896d07460b5e498a2533b4c5dd7b9e72a3a01b361456a43e9f00b",
   check: "69d92a09ef6181f904e282972fb43afb2e677c7a32d21a4a712c3d90990df18b",
   grader: "f9fdf364b8a46b58be81516b87ff178c7e6dfac03087df3dd312bf52e68c5d2d",
   verdict: "ab4c6015ac7bedcf90d01a74f52793dede1be812d056df740809ecc7621014c6",
   measurement: "ae2b626a663bd7ad9a0593579186afcc589994b6e026c1d906353d12eb1de42b",
-  claim: "cbfc9a9ee1523a732f02d254b467de0d9bc54776768797105874fd059104eef2",
+  claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
 };
 
 test("there is one sample of every record kind", () => {
@@ -50,6 +50,42 @@ test("a part is a different output from the whole it came from", () => {
   const whole = SAMPLES.find((sample) => sample.kind === "output");
   assert.ok(whole?.kind === "output");
   assert.notEqual(keyOf({ ...whole, parent: keyOf(whole), locator: "walk/3" }), keyOf(whole));
+});
+
+test("editing a case makes a new record under the same id", () => {
+  const sample = SAMPLES.find((record) => record.kind === "case");
+  assert.ok(sample?.kind === "case");
+  const edits = [
+    { input: "6".repeat(64) },
+    { key: null },
+    { heldOut: true },
+    { family: "other" },
+    { group: "other" },
+  ];
+  for (const edit of edits) {
+    assert.notEqual(keyOf({ ...sample, ...edit }), keyOf(sample), JSON.stringify(edit));
+  }
+});
+
+test("a retry is a different trial from the attempt it replaces", () => {
+  const trial = SAMPLES.find((record) => record.kind === "trial");
+  assert.ok(trial?.kind === "trial");
+  const failed = { ...trial, status: "failed", reason: "timeout" } as const;
+  const retry = { ...trial, attempt: 1 };
+  assert.notEqual(keyOf(retry), keyOf(failed));
+  assert.notEqual(keyOf({ ...trial, n: 1 }), keyOf(trial));
+});
+
+test("two claims that differ only in wording are different claims", () => {
+  const claim = SAMPLES.find((record) => record.kind === "claim");
+  assert.ok(claim?.kind === "claim");
+  assert.notEqual(keyOf({ ...claim, text: "Its findings are tied to the source" }), keyOf(claim));
+});
+
+test("renaming a variant keeps its key", () => {
+  const variant = SAMPLES.find((record) => record.kind === "variant");
+  assert.ok(variant?.kind === "variant");
+  assert.equal(keyOf({ ...variant, name: "renamed" }), keyOf(variant));
 });
 
 test("a trial run under other evaluation settings is a different trial", () => {

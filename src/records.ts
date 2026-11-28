@@ -12,7 +12,10 @@ export type Json =
   | readonly Json[]
   | { readonly [key: string]: Json };
 
-/** One input to the system under test. */
+/**
+ * One input to the system under test. Editing a case's input, key, family, group or held-out
+ * flag makes a new record, so results from the old version are never mistaken for the new.
+ */
 export interface CaseRecord {
   readonly v: number;
   readonly kind: "case";
@@ -58,8 +61,12 @@ export interface TrialRecord {
   readonly v: number;
   readonly kind: "trial";
   readonly variant: Hash;
-  readonly case: string;
+  /** Key of the case record, so a trial belongs to one version of its case. */
+  readonly case: Hash;
+  /** Which repeat of the case this is. Repeats measure run-to-run noise. */
   readonly n: number;
+  /** Counts up when a failed trial is retried. The failed attempt stays stored. */
+  readonly attempt: number;
   readonly status: TrialStatus;
   readonly stages: readonly TrialStage[];
   /** Hash of the settings both variants in a comparison must share. */
@@ -193,7 +200,14 @@ export function hashJson(value: Json): Hash {
 function identityOf(record: AnyRecord): Json {
   switch (record.kind) {
     case "case":
-      return { id: record.id };
+      return {
+        id: record.id,
+        family: record.family,
+        group: record.group,
+        heldOut: record.heldOut,
+        input: record.input,
+        key: record.key,
+      };
     case "variant":
       return { settings: record.settings, tree: record.tree };
     case "output":
@@ -203,6 +217,7 @@ function identityOf(record: AnyRecord): Json {
         variant: record.variant,
         case: record.case,
         n: record.n,
+        attempt: record.attempt,
         evaluation: record.evaluation,
       };
     case "check":
@@ -226,6 +241,7 @@ function identityOf(record: AnyRecord): Json {
       return { trial: record.trial, name: record.name };
     case "claim":
       return {
+        text: record.text,
         measure: record.measure,
         left: record.left,
         right: record.right,
