@@ -25,3 +25,11 @@ text = "Carrying digits makes the agent add correctly more often"
 measure = "correct"
 left = "careful"
 right = "sloppy"
+
+# The same comparison the other way round. Its final result is "worse", so molabel report
+# exits with the regression code, 3.
+[claims.sloppy-holds-up]
+text = "Dropping carries does not hurt"
+measure = "correct"
+left = "sloppy"
+right = "careful"

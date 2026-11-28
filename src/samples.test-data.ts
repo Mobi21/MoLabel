@@ -86,4 +86,18 @@ export const SAMPLES: readonly AnyRecord[] = [
     slots: [{ family: "refund", case: h("5"), n: 1, stage: "answer", check: null }],
   },
   { v, kind: "run", plan: h("6"), evaluation: h("e"), claimsFile: h("4") },
+  {
+    v,
+    kind: "decision",
+    plan: h("6"),
+    check: h("1"),
+    left: h("d"),
+    right: h("7"),
+    result: "worse",
+    reason: null,
+    weak: false,
+    estimate: -0.2,
+    low: -0.33,
+    high: -0.07,
+  },
 ];

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { EXIT_OK, runCli } from "./cli.ts";
+import { EXIT_OK, EXIT_REGRESSION, runCli } from "./cli.ts";
+import { takeRunLock } from "./lock.ts";
 import { CASES_TEXT, withProject } from "./project.test-data.ts";
 import type { VerdictValue } from "./records.ts";
 import { type Report, rates } from "./report.ts";
@@ -163,5 +164,134 @@ test("report reads only: it takes no lock and creates no store", async () => {
     await cli(directory, "report");
     assert.ok(readFileSync(join(directory, ".molabel", "store.db")).equals(before));
     assert.equal(existsSync(join(directory, ".molabel", "run.pid")), false);
+  });
+});
+
+/** Cases each in their own group, each with its own key. Sloppy answers every case wrong. */
+const WIDE_AGENT = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const settings = JSON.parse(process.env.MOLABEL_SETTINGS);
+const id = process.env.MOLABEL_CASE;
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), settings.carry ? \`right \${id}\` : "wrong");
+`;
+
+function wideProject(cases: number): Record<string, string> {
+  const lines = Array.from({ length: cases }, (_, index) =>
+    JSON.stringify({
+      id: `w${index}`,
+      input: `case ${index}`,
+      key: `right w${index}`,
+      group: `g${index}`,
+    }),
+  );
+  const claims = `
+[claims.sloppy-holds-up]
+text = "Sloppy is as good"
+measure = "correct"
+left = "sloppy"
+right = "careful"
+`;
+  return {
+    "molabel.toml": config(claims),
+    "cases.jsonl": lines.join("\n"),
+    "agent.mjs": WIDE_AGENT,
+  };
+}
+
+async function decided(directory: string): Promise<Report["claims"]["list"][number]["decision"]> {
+  const result = await runCli(["report", "--json"], { cwd: directory });
+  const report: Report = JSON.parse(result.stdout);
+  const decision = report.claims.list[0]?.decision;
+  assert.ok(decision !== undefined);
+  return decision;
+}
+
+test("a final worse exits with the regression code, and is recorded once", async () => {
+  await withProject(wideProject(10), async (directory) => {
+    await cli(directory, "run", "--go");
+    // Graded nothing yet: interim, exit 0, and nothing stored.
+    const interim = await runCli(["report"], { cwd: directory });
+    assert.equal(interim.exitCode, EXIT_OK);
+    assert.match(
+      interim.stdout,
+      /sloppy-holds-up: interim, no decision until the plan finishes: 20 slots to grade\./,
+    );
+    await cli(directory, "grade");
+    const final = await runCli(["report"], { cwd: directory });
+    assert.equal(final.exitCode, EXIT_REGRESSION, final.stderr);
+    assert.match(final.stdout, /sloppy-holds-up: worse: sloppy is worse than careful on correct\./);
+    assert.match(
+      final.stdout,
+      /sloppy minus careful: -100\.0 points, 95% interval -100\.0 to -100\.0; 10 groups \(10\.0 effective\); 10 of 10 slots paired; final result 1 for sloppy against careful on correct/,
+    );
+    // A second report finds the result stored: it writes nothing and counts it once.
+    const before = readFileSync(join(directory, ".molabel", "store.db"));
+    const again = await runCli(["report"], { cwd: directory });
+    assert.equal(again.exitCode, EXIT_REGRESSION);
+    assert.match(again.stdout, /final result 1 for sloppy/);
+    assert.ok(readFileSync(join(directory, ".molabel", "store.db")).equals(before));
+    assert.equal(existsSync(join(directory, ".molabel", "run.lock")), true);
+  });
+});
+
+test("each finished plan adds one final result to its comparison", async () => {
+  await withProject(wideProject(10), async (directory) => {
+    await cli(directory, "run", "--go");
+    await cli(directory, "grade");
+    assert.equal((await decided(directory)).state, "decided");
+    // Adding a case makes a new plan. Until it is run and graded it is interim, and it shows
+    // the one final result the comparison already has.
+    writeFileSync(join(directory, "cases.jsonl"), wideProject(11)["cases.jsonl"] as string);
+    await cli(directory, "run", "--go");
+    const interim = await decided(directory);
+    assert.deepEqual(interim.state === "decided" ? [interim.result, interim.finals] : null, [
+      "interim",
+      1,
+    ]);
+    await cli(directory, "grade");
+    const second = await decided(directory);
+    assert.deepEqual(second.state === "decided" ? [second.result, second.finals] : null, [
+      "worse",
+      2,
+    ]);
+  });
+});
+
+test("a final result found while another molabel holds the project is printed, not recorded", async () => {
+  await withProject(wideProject(10), async (directory) => {
+    await cli(directory, "run", "--go");
+    await cli(directory, "grade");
+    const lock = takeRunLock(join(directory, ".molabel"));
+    try {
+      const held = await runCli(["report"], { cwd: directory });
+      assert.equal(held.exitCode, EXIT_REGRESSION);
+      assert.match(
+        held.stdout,
+        /1 final results are not recorded yet, because another molabel holds the project/,
+      );
+    } finally {
+      lock.release();
+    }
+    const after = await runCli(["report", "--json"], { cwd: directory });
+    assert.equal(JSON.parse(after.stdout).unrecorded, 0);
+    assert.doesNotMatch((await runCli(["report"], { cwd: directory })).stdout, /not recorded/);
+  });
+});
+
+test("a plan no run has saved gives no decision", async () => {
+  await withProject(wideProject(10), async (directory) => {
+    await cli(directory, "run", "--go");
+    await cli(directory, "grade");
+    // A new check makes a plan that no run has saved.
+    writeFileSync(
+      join(directory, "molabel.toml"),
+      `${wideProject(10)["molabel.toml"]}\n[checks.has-text]\nstage = "answer"\ntype = "contains"\nvalue = "r"\n`,
+    );
+    const text = await cli(directory, "report");
+    assert.match(
+      text,
+      /sloppy-holds-up: no decision: no run has saved this plan\. molabel run --go saves it\./,
+    );
   });
 });

@@ -16,6 +16,7 @@ const PINNED: Record<string, string> = {
   claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
   plan: "8dbb49048b874d0843ae67b1334d231fa96feda275b9f3f4d7da6ef30ac4789b",
   run: "ad07c75d25ac9ab4f7abea0345a1c00dc6d3fb7c2e448fab58952ed7d67c7f1a",
+  decision: "06e5ccad95a93c641d1b47af14a5938408f015622bde1ff25c5e6dfa60e958c0",
 };
 
 test("there is one sample of every record kind", () => {
@@ -142,4 +143,12 @@ test("a measurement's stage is part of its key, and one without a stage keeps it
   assert.notEqual(keyOf(usage), keyOf(sample));
   assert.notEqual(keyOf({ ...sample, stage: "billing" }), keyOf(usage));
   assert.equal(keyOf({ ...usage, value: 7 }), keyOf(usage));
+});
+
+test("a decision's key is its plan and comparison, not its result", () => {
+  const decision = SAMPLES.find((sample) => sample.kind === "decision");
+  assert.ok(decision?.kind === "decision");
+  assert.equal(keyOf({ ...decision, result: "better", low: 0.1 }), keyOf(decision));
+  assert.notEqual(keyOf({ ...decision, right: "8".repeat(64) }), keyOf(decision));
+  assert.notEqual(keyOf({ ...decision, plan: "9".repeat(64) }), keyOf(decision));
 });

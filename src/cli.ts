@@ -19,6 +19,11 @@ export const EXIT_CONFIG = 78;
 export const EXIT_LOCKED = 75;
 /** Stopped by Ctrl+C. Running the same command again resumes. */
 export const EXIT_STOPPED = 130;
+/**
+ * `report` found a claim whose final result is "worse", not weak. Interim, weak and "cannot
+ * tell" results never give it.
+ */
+export const EXIT_REGRESSION = 3;
 
 /** The store's folder inside the project. */
 export const STORE_DIR = ".molabel";
@@ -46,7 +51,8 @@ const USAGE = `Usage: molabel [--version] [--help]
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
   grade           answer the checks that stored trials are missing; runs no trial
-  report          pass rates per variant and check, and measurement means
+  report          each claim's decision, pass rates per variant and check, and
+                  measurement means; exits 3 when a claim's final result is worse
   --held-out      include held-out cases
   --json          print the same facts as JSON
 `;
@@ -229,15 +235,45 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
   }
 }
 
+/**
+ * Prints the report. A final result reached for the first time is stored, so later reports
+ * can count the final results of each comparison; storing it takes the run lock. A report
+ * with nothing new to store only reads and takes no lock. If another molabel holds the lock,
+ * the report is printed and says the result is not recorded yet.
+ */
 function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
   const config = loadConfig(options.cwd);
-  const report = withStoredRecords(options.cwd, (store) =>
-    makeReport(config, store, { heldOut: flags.has("--held-out") }),
-  );
+  let unrecorded: string | undefined;
+  const report = withStoredRecords(options.cwd, (store) => {
+    const made = makeReport(config, store, { heldOut: flags.has("--held-out") });
+    if (store !== null && made.toRecord.length > 0) {
+      try {
+        const lock = takeRunLock(join(options.cwd, STORE_DIR));
+        try {
+          store.commit({ records: made.toRecord });
+        } finally {
+          lock.release();
+        }
+      } catch (error) {
+        if (!(error instanceof LockedError)) {
+          throw error;
+        }
+        unrecorded = `${made.toRecord.length} final results are not recorded yet, because another molabel holds the project. The next report records them.`;
+      }
+    }
+    return made;
+  });
+  const { toRecord, ...shown } = report;
   const stdout = flags.has("--json")
-    ? `${JSON.stringify(report, null, 2)}\n`
-    : reportText(report, config);
-  return { exitCode: EXIT_OK, stdout, stderr: "" };
+    ? `${JSON.stringify({ ...shown, unrecorded: unrecorded === undefined ? 0 : toRecord.length }, null, 2)}\n`
+    : reportText(report, config, { unrecorded });
+  const regression = report.claims.list.some(
+    (claim) =>
+      claim.decision.state === "decided" &&
+      claim.decision.result === "worse" &&
+      !claim.decision.weak,
+  );
+  return { exitCode: regression ? EXIT_REGRESSION : EXIT_OK, stdout, stderr: "" };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions): Promise<CliResult> {

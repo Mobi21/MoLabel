@@ -201,6 +201,31 @@ export interface RunRecord {
   readonly claimsFile: Hash;
 }
 
+/**
+ * A final result: the decision a finished plan gave one comparison, which is a check and an
+ * ordered pair of variants. A finished plan's trials and verdicts can no longer change, so it
+ * has one final result per comparison, and the first report that reaches it stores it. Later
+ * reports count these records to say how many final results a comparison has had. Added after
+ * the first version of the store; records written before it still load.
+ */
+export interface DecisionRecord {
+  readonly v: number;
+  readonly kind: "decision";
+  readonly plan: Hash;
+  /** Key of the check the claim is measured by. */
+  readonly check: Hash;
+  /** Keys of the left and right variant records. */
+  readonly left: Hash;
+  readonly right: Hash;
+  readonly result: "better" | "worse" | "cannot tell";
+  readonly reason: string | null;
+  readonly weak: boolean;
+  /** Left minus right as a share, and its 95% interval. Null when there was no interval. */
+  readonly estimate: number | null;
+  readonly low: number | null;
+  readonly high: number | null;
+}
+
 export type AnyRecord =
   | CaseRecord
   | VariantRecord
@@ -212,7 +237,8 @@ export type AnyRecord =
   | MeasurementRecord
   | ClaimRecord
   | PlanRecord
-  | RunRecord;
+  | RunRecord
+  | DecisionRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -229,6 +255,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "claim",
   "plan",
   "run",
+  "decision",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -322,6 +349,9 @@ function identityOf(record: AnyRecord): Json {
       };
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
+    case "decision":
+      // The result is left out: a plan gives one final result per comparison.
+      return { plan: record.plan, check: record.check, left: record.left, right: record.right };
   }
 }
 
