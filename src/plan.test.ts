@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Config, loadConfig } from "./config.ts";
+import { MAX_ATTEMPTS, makePlan } from "./plan.ts";
+import { CASES_TEXT, configText, withProject } from "./project.test-data.ts";
+import { RECORD_VERSION, type TrialRecord, type TrialStatus } from "./records.ts";
+
+function load(options: { trials?: number; stages?: string[] } = {}): Promise<Config> {
+  return withProject(
+    {
+      "molabel.toml": configText({ run: ["node", "agent.mjs"], ...options }),
+      "cases.jsonl": CASES_TEXT,
+    },
+    loadConfig,
+  );
+}
+
+function trial(
+  config: Config,
+  where: { variant: number; case: number; n: number; attempt: number; status: TrialStatus },
+  evaluation?: string,
+): TrialRecord {
+  const variant = config.variants[where.variant];
+  const entry = config.cases[where.case];
+  assert.ok(variant && entry);
+  return {
+    v: RECORD_VERSION,
+    kind: "trial",
+    variant: variant.key,
+    case: entry.key,
+    n: where.n,
+    attempt: where.attempt,
+    status: where.status,
+    stages: [],
+    evaluation: evaluation ?? makePlan(config, [], { heldOut: false }).evaluation,
+    reason: where.status === "failed" ? "exited with code 1" : null,
+  };
+}
+
+test("an empty store plans every trial and lists every expected slot", async () => {
+  const config = await load({ trials: 2, stages: ["answer", "notes"] });
+  const plan = makePlan(config, [], { heldOut: false });
+  assert.deepEqual(plan.trials, { total: 8, done: 0, toRun: 8, toRetry: 0, exhausted: 0 });
+  assert.equal(plan.heldOutLeftOut, 1);
+  const [c1, c2] = config.cases;
+  assert.ok(c1 && c2);
+  assert.deepEqual(
+    plan.tasks.map((task) => [task.case.record.id, task.n, task.variant.name, task.attempt]),
+    [
+      ["c1", 1, "careful", 1],
+      ["c1", 1, "sloppy", 1],
+      ["c1", 2, "careful", 1],
+      ["c1", 2, "sloppy", 1],
+      ["c2", 1, "careful", 1],
+      ["c2", 1, "sloppy", 1],
+      ["c2", 2, "careful", 1],
+      ["c2", 2, "sloppy", 1],
+    ],
+  );
+  const slot = (key: string, n: number, stage: string) => ({
+    family: "f",
+    case: key,
+    n,
+    stage,
+    check: null,
+  });
+  assert.deepEqual(plan.record.slots, [
+    slot(c1.key, 1, "answer"),
+    slot(c1.key, 1, "notes"),
+    slot(c1.key, 2, "answer"),
+    slot(c1.key, 2, "notes"),
+    slot(c2.key, 1, "answer"),
+    slot(c2.key, 1, "notes"),
+    slot(c2.key, 2, "answer"),
+    slot(c2.key, 2, "notes"),
+  ]);
+  assert.deepEqual(
+    plan.record.variants,
+    config.variants.map((variant) => variant.key),
+  );
+});
+
+test("stored trials decide what is left: done, retried with the next attempt, or exhausted", async () => {
+  const config = await load({ trials: 2 });
+  const stored = [
+    trial(config, { variant: 0, case: 0, n: 1, attempt: 1, status: "complete" }),
+    trial(config, { variant: 1, case: 0, n: 1, attempt: 1, status: "partial" }),
+    trial(config, { variant: 0, case: 0, n: 2, attempt: 1, status: "failed" }),
+    trial(config, { variant: 0, case: 0, n: 2, attempt: 2, status: "failed" }),
+    trial(config, { variant: 1, case: 0, n: 2, attempt: 1, status: "failed" }),
+    trial(config, { variant: 1, case: 0, n: 2, attempt: 2, status: "complete" }),
+    ...Array.from({ length: MAX_ATTEMPTS }, (_, index) =>
+      trial(config, { variant: 0, case: 1, n: 1, attempt: index + 1, status: "failed" }),
+    ),
+    // Under other evaluation settings, so it does not count.
+    trial(config, { variant: 1, case: 1, n: 1, attempt: 1, status: "complete" }, "9".repeat(64)),
+  ];
+  const plan = makePlan(config, stored, { heldOut: false });
+  assert.deepEqual(plan.trials, { total: 8, done: 3, toRun: 3, toRetry: 1, exhausted: 1 });
+  assert.deepEqual(
+    plan.tasks.map((task) => [task.case.record.id, task.n, task.variant.name, task.attempt]),
+    [
+      ["c1", 2, "careful", 3],
+      ["c2", 1, "sloppy", 1],
+      ["c2", 2, "careful", 1],
+      ["c2", 2, "sloppy", 1],
+    ],
+  );
+});
+
+test("the saved plan does not depend on what is stored", async () => {
+  const config = await load();
+  const empty = makePlan(config, [], { heldOut: false });
+  const later = makePlan(
+    config,
+    [trial(config, { variant: 0, case: 0, n: 1, attempt: 1, status: "complete" })],
+    { heldOut: false },
+  );
+  assert.equal(later.key, empty.key);
+  assert.deepEqual(later.record, empty.record);
+});
+
+test("held-out cases are planned only when asked for", async () => {
+  const config = await load();
+  const without = makePlan(config, [], { heldOut: false });
+  const withHeldOut = makePlan(config, [], { heldOut: true });
+  assert.equal(withHeldOut.heldOutLeftOut, 0);
+  assert.equal(withHeldOut.trials.total, 6);
+  assert.ok(withHeldOut.tasks.some((task) => task.case.record.id === "c3"));
+  assert.ok(!without.tasks.some((task) => task.case.record.id === "c3"));
+  assert.notEqual(withHeldOut.key, without.key);
+  // Both plans share evaluation settings, so trials of the shared cases are reused.
+  assert.equal(withHeldOut.evaluation, without.evaluation);
+});
+
+test("adding a case leaves the trials of the other cases done", async () => {
+  const before = await load();
+  const stored = makePlan(before, [], { heldOut: false }).tasks.map((task) =>
+    trial(before, {
+      variant: before.variants.findIndex((variant) => variant.key === task.variant.key),
+      case: before.cases.findIndex((entry) => entry.key === task.case.key),
+      n: task.n,
+      attempt: 1,
+      status: "complete",
+    }),
+  );
+  const after = await withProject(
+    {
+      "molabel.toml": configText({ run: ["node", "agent.mjs"] }),
+      "cases.jsonl": `${CASES_TEXT.trimEnd()}\n{"id":"added","input":"9+9"}\n`,
+    },
+    loadConfig,
+  );
+  const plan = makePlan(after, stored, { heldOut: false });
+  assert.equal(plan.trials.done, stored.length);
+  assert.equal(plan.trials.toRun, after.variants.length);
+  assert.ok(plan.tasks.every((task) => task.case.record.id === "added"));
+});

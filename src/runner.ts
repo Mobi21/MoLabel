@@ -1,0 +1,343 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Config, PROJECT_PLACEHOLDER } from "./config.ts";
+import type { Plan, Task } from "./plan.ts";
+import {
+  canonicalJson,
+  type Hash,
+  hashText,
+  keyOf,
+  type OutputRecord,
+  RECORD_VERSION,
+  type TrialRecord,
+  type TrialStage,
+  type TrialStatus,
+} from "./records.ts";
+import type { Store } from "./store.ts";
+
+const STDERR_TAIL = 2000;
+/** How long to wait for stderr to close after a command's tree is ended. */
+const END_GRACE_MS = 2000;
+/** How long the Windows helper that ends a process tree may take before it is given up on. */
+const TREE_HELPER_DEADLINE_MS = 5_000;
+
+export interface TrialResult {
+  readonly trial: TrialRecord;
+  readonly outputs: readonly { readonly record: OutputRecord; readonly content: Buffer }[];
+}
+
+export interface RunSummary {
+  readonly ran: number;
+  readonly complete: number;
+  readonly partial: number;
+  readonly failed: number;
+}
+
+interface Ended {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly startError: Error | null;
+  /** Why molabel ended the command, when it did not end by itself. */
+  readonly cut: "timeout" | "stopped" | null;
+  readonly stderr: string;
+}
+
+/** The environment of the run command: ours, minus any MOLABEL_ variable it inherited. */
+function trialEnvironment(task: Task, input: string, output: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!name.toUpperCase().startsWith("MOLABEL_")) {
+      env[name] = value;
+    }
+  }
+  return {
+    ...env,
+    MOLABEL_INPUT: input,
+    MOLABEL_OUTPUT: output,
+    MOLABEL_SETTINGS: canonicalJson(task.variant.record.settings),
+    MOLABEL_CASE: task.case.record.id,
+    MOLABEL_TRIAL: String(task.n),
+  };
+}
+
+/**
+ * Ends a command and everything it started, including processes whose parent has already
+ * exited. On POSIX the command leads its own process group, so the group is signalled. On
+ * Windows there are no groups, so the tree is found by parent process id, keeping only
+ * processes created after the command started so that a reused id is not followed.
+ */
+function endTree(pid: number, startedAt: number): Promise<boolean> {
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+    return Promise.resolve(true);
+  }
+  const script = `
+$since = [DateTimeOffset]::FromUnixTimeMilliseconds(${startedAt - 100}).UtcDateTime
+for ($round = 0; $round -lt 3; $round++) {
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate |
+    Where-Object { $_.CreationDate -and $_.CreationDate.ToUniversalTime() -ge $since })
+  $tree = @{ ${pid} = $true }
+  do {
+    $grew = $false
+    foreach ($p in $all) {
+      if ($tree.ContainsKey([int]$p.ParentProcessId) -and -not $tree.ContainsKey([int]$p.ProcessId)) {
+        $tree[[int]$p.ProcessId] = $true
+        $grew = $true
+      }
+    }
+  } while ($grew)
+  $live = @($all | Where-Object { $tree.ContainsKey([int]$_.ProcessId) })
+  if ($live.Count -eq 0) { break }
+  $live | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}`;
+  return new Promise((resolve) => {
+    const killer = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: TREE_HELPER_DEADLINE_MS,
+    });
+    // False when the helper could not start, failed, or ran past its deadline.
+    killer.once("error", () => resolve(false));
+    killer.once("close", (code) => resolve(code === 0));
+  });
+}
+
+function start(
+  argv: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  stop: AbortSignal | undefined,
+): Promise<Ended> {
+  return new Promise((resolve) => {
+    const [command, ...args] = argv;
+    let stderr = "";
+    let cut: Ended["cut"] = null;
+    let settled = false;
+    let grace: NodeJS.Timeout | undefined;
+    const startedAt = Date.now();
+    const child = spawn(command as string, args, {
+      cwd,
+      env,
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    const finish = (ended: Omit<Ended, "cut" | "stderr">): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      stop?.removeEventListener("abort", onStop);
+      resolve({ ...ended, cut, stderr });
+    };
+    // A process that survives the kill could hold stderr open for ever, so stop waiting.
+    const end = (why: "timeout" | "stopped"): void => {
+      if (cut !== null || settled) {
+        return;
+      }
+      cut = why;
+      // The wait is counted from now, so a slow or hung helper cannot stall the trial.
+      grace = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stderr?.destroy();
+        finish({ code: null, signal: null, startError: null });
+      }, TREE_HELPER_DEADLINE_MS + END_GRACE_MS);
+      if (child.pid === undefined) {
+        return;
+      }
+      void endTree(child.pid, startedAt).then((ended) => {
+        // Without the helper, at least the command itself is ended.
+        if (!ended) {
+          child.kill("SIGKILL");
+        }
+      });
+    };
+    const onStop = (): void => end("stopped");
+    const timer = setTimeout(() => end("timeout"), timeoutMs);
+    stop?.addEventListener("abort", onStop);
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-STDERR_TAIL);
+    });
+    child.once("error", (error) => finish({ code: null, signal: null, startError: error }));
+    child.once("close", (code, signal) => finish({ code, signal, startError: null }));
+  });
+}
+
+function failureReason(ended: Ended, command: string, timeoutMs: number): string | null {
+  if (ended.startError !== null) {
+    return `could not start ${command}: ${ended.startError.message}`;
+  }
+  if (ended.cut === "timeout") {
+    return `timed out after ${timeoutMs / 1000} s`;
+  }
+  if (ended.code === 0) {
+    return null;
+  }
+  const how = ended.code === null ? `ended by ${ended.signal}` : `exited with code ${ended.code}`;
+  const lastLine = ended.stderr.trim().split("\n").at(-1)?.trim();
+  return lastLine ? `${how}: ${lastLine}` : how;
+}
+
+/**
+ * Runs one trial. The command starts in an empty folder holding only the case input, with no
+ * shell and its input closed. It writes one file per stage, named after the stage, into
+ * MOLABEL_OUTPUT. The case key is never written anywhere it can see. Returns null when `stop`
+ * ended the command, because a stopped trial says nothing about the variant.
+ */
+export async function runTrial(
+  task: Task,
+  config: Config,
+  project: string,
+  evaluation: Hash,
+  stop?: AbortSignal,
+): Promise<TrialResult | null> {
+  const folder = mkdtempSync(join(tmpdir(), "molabel-trial-"));
+  try {
+    const input = join(folder, "input");
+    const output = join(folder, "output");
+    writeFileSync(input, task.case.input);
+    mkdirSync(output);
+    const argv = config.run.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, project));
+    const ended = await start(
+      argv,
+      folder,
+      trialEnvironment(task, input, output),
+      config.timeoutMs,
+      stop,
+    );
+    if (ended.cut === "stopped") {
+      return null;
+    }
+
+    let status: TrialStatus = "complete";
+    let reason = failureReason(ended, argv[0] as string, config.timeoutMs);
+    const outputs: { record: OutputRecord; content: Buffer }[] = [];
+    const stages: TrialStage[] = [];
+    if (reason === null) {
+      const written = readdirSync(output, { withFileTypes: true });
+      const undeclared = written
+        .filter((entry) => !entry.isFile() || !config.stages.includes(entry.name))
+        .map((entry) => entry.name)
+        .sort();
+      if (undeclared.length > 0) {
+        reason = `wrote undeclared stage ${undeclared.join(", ")}; declared: ${config.stages.join(", ")}`;
+      } else {
+        const missing: string[] = [];
+        for (const stage of config.stages) {
+          if (!written.some((entry) => entry.name === stage)) {
+            missing.push(stage);
+            continue;
+          }
+          const content = readFileSync(join(output, stage));
+          const record: OutputRecord = {
+            v: RECORD_VERSION,
+            kind: "output",
+            content: hashText(content),
+            parent: null,
+            locator: null,
+          };
+          outputs.push({ record, content });
+          stages.push({ name: stage, output: keyOf(record) });
+        }
+        if (missing.length > 0) {
+          status = "partial";
+          reason = `did not write stage ${missing.join(", ")}`;
+        }
+      }
+    }
+    if (reason !== null && status === "complete") {
+      status = "failed";
+    }
+    const trial: TrialRecord = {
+      v: RECORD_VERSION,
+      kind: "trial",
+      variant: task.variant.key,
+      case: task.case.key,
+      n: task.n,
+      attempt: task.attempt,
+      status,
+      stages: status === "failed" ? [] : stages,
+      evaluation,
+      reason,
+    };
+    return { trial, outputs: status === "failed" ? [] : outputs };
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Saves the plan with its cases and variants, then runs every task with at most
+ * `config.concurrency` at once. Each trial is committed by this process as soon as it ends,
+ * before the next task starts in its place. When `stop` is aborted, the running commands are
+ * ended, their trials are not stored, and no more tasks start.
+ */
+export async function runPlan(
+  plan: Plan,
+  config: Config,
+  project: string,
+  store: Store,
+  onStored: (trial: TrialRecord, task: Task) => void = () => {},
+  stop?: AbortSignal,
+): Promise<RunSummary> {
+  const contents: string[] = [];
+  for (const entry of config.cases) {
+    contents.push(entry.input);
+    if (entry.expected !== null) {
+      contents.push(entry.expected);
+    }
+  }
+  store.commit({
+    contents,
+    records: [
+      ...config.cases.map((entry) => entry.record),
+      ...config.variants.map((variant) => variant.record),
+      plan.record,
+    ],
+  });
+
+  const counts = { complete: 0, partial: 0, failed: 0 };
+  let next = 0;
+  let broken = false;
+  const worker = async (): Promise<void> => {
+    for (let task = plan.tasks[next++]; task !== undefined; task = plan.tasks[next++]) {
+      if (stop?.aborted || broken) {
+        return;
+      }
+      const result = await runTrial(task, config, project, plan.evaluation, stop);
+      if (result === null) {
+        return;
+      }
+      store.commit({
+        contents: result.outputs.map((output) => output.content),
+        records: [...result.outputs.map((output) => output.record), result.trial],
+      });
+      counts[result.trial.status] += 1;
+      onStored(result.trial, task);
+    }
+  };
+  const workers = Math.min(config.concurrency, plan.tasks.length);
+  // If one worker throws, the others finish the trial they are on and start no more.
+  // The error is reported only after all of them have stopped, so the caller never
+  // releases the run lock while a trial is still running.
+  const ended = await Promise.allSettled(
+    Array.from({ length: workers }, () =>
+      worker().catch((error: unknown) => {
+        broken = true;
+        throw error;
+      }),
+    ),
+  );
+  const failure = ended.find((result) => result.status === "rejected");
+  if (failure?.status === "rejected") {
+    throw failure.reason;
+  }
+  return { ran: counts.complete + counts.partial + counts.failed, ...counts };
+}

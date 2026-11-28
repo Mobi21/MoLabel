@@ -73,4 +73,16 @@ export const SAMPLES: readonly AnyRecord[] = [
     regressBy: 0,
     claimsFile: h("4"),
   },
+  {
+    v,
+    kind: "plan",
+    evaluation: {
+      run: ["node", "{project}/agent.mjs"],
+      stages: ["answer"],
+      cases: [h("5")],
+      checks: [],
+    },
+    variants: [h("d")],
+    slots: [{ family: "refund", case: h("5"), n: 1, stage: "answer", check: null }],
+  },
 ];

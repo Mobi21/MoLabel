@@ -143,6 +143,45 @@ export interface ClaimRecord {
   readonly claimsFile: Hash;
 }
 
+/**
+ * What two variants in a comparison must share. A plan stores all of it. Only `run` and
+ * `stages` go into `TrialRecord.evaluation`, with the runner protocol: see `evaluationHash`.
+ * `run` is the command as written, with `{project}` unreplaced, so a variant that runs in
+ * another checkout shares it.
+ */
+export type EvaluationSettings = {
+  readonly run: readonly string[];
+  readonly stages: readonly string[];
+  /** Keys of every case record in the config, held-out ones included, sorted. */
+  readonly cases: readonly Hash[];
+  /** Keys of the check records. Empty until checks exist. */
+  readonly checks: readonly Hash[];
+};
+
+/** One place a comparison expects a result: the same slot on each variant is paired. */
+export type PlanSlot = {
+  readonly family: string;
+  /** Key of the case record. */
+  readonly case: Hash;
+  readonly n: number;
+  readonly stage: string;
+  /** Key of the check record, or null when no checks are configured. */
+  readonly check: Hash | null;
+};
+
+/**
+ * What a run set out to do, saved when it starts. Running the same config again gives the
+ * same plan and so the same key, which is how a resume leaves it unchanged.
+ */
+export interface PlanRecord {
+  readonly v: number;
+  readonly kind: "plan";
+  readonly evaluation: EvaluationSettings;
+  /** Keys of the variant records, in config order. */
+  readonly variants: readonly Hash[];
+  readonly slots: readonly PlanSlot[];
+}
+
 export type AnyRecord =
   | CaseRecord
   | VariantRecord
@@ -152,7 +191,8 @@ export type AnyRecord =
   | GraderRecord
   | VerdictRecord
   | MeasurementRecord
-  | ClaimRecord;
+  | ClaimRecord
+  | PlanRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -167,6 +207,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "verdict",
   "measurement",
   "claim",
+  "plan",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -249,7 +290,29 @@ function identityOf(record: AnyRecord): Json {
         regressBy: record.regressBy,
         claimsFile: record.claimsFile,
       };
+    case "plan":
+      return {
+        evaluation: record.evaluation,
+        variants: record.variants,
+        slots: record.slots,
+      };
   }
+}
+
+/**
+ * How molabel calls the run command: the trial folder, the environment, the stage files and
+ * how a trial ends. Bump it when any of these changes, so trials stored before stop counting.
+ */
+export const RUNNER_PROTOCOL = 1;
+
+/**
+ * The hash stored on each trial as `evaluation`. It covers only what changes how a trial
+ * runs: the runner protocol, the command and the stages. The cases and checks are left out,
+ * because a trial already names its own case and a check only grades. So adding a case runs
+ * that case alone, and adding or rewording a check reruns nothing.
+ */
+export function evaluationHash(settings: EvaluationSettings): Hash {
+  return hashJson({ protocol: RUNNER_PROTOCOL, run: settings.run, stages: settings.stages });
 }
 
 export function keyOf(record: AnyRecord): Hash {

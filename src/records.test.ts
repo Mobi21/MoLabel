@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonicalJson, hashJson, keyOf, RECORD_KINDS } from "./records.ts";
+import { canonicalJson, evaluationHash, hashJson, keyOf, RECORD_KINDS } from "./records.ts";
 import { SAMPLES } from "./samples.test-data.ts";
 
 // Pinned keys. A change here means stored records would no longer be found under their old names.
@@ -14,6 +14,7 @@ const PINNED: Record<string, string> = {
   verdict: "ab4c6015ac7bedcf90d01a74f52793dede1be812d056df740809ecc7621014c6",
   measurement: "ae2b626a663bd7ad9a0593579186afcc589994b6e026c1d906353d12eb1de42b",
   claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
+  plan: "8dbb49048b874d0843ae67b1334d231fa96feda275b9f3f4d7da6ef30ac4789b",
 };
 
 test("there is one sample of every record kind", () => {
@@ -93,4 +94,41 @@ test("a trial run under other evaluation settings is a different trial", () => {
   assert.ok(trial?.kind === "trial");
   assert.notEqual(keyOf({ ...trial, evaluation: "7".repeat(64) }), keyOf(trial));
   assert.equal(keyOf({ ...trial, status: "failed", reason: "timeout" }), keyOf(trial));
+});
+
+test("a plan's key changes with any slot, variant or evaluation setting", () => {
+  const plan = SAMPLES.find((sample) => sample.kind === "plan");
+  assert.ok(plan?.kind === "plan");
+  const [slot] = plan.slots;
+  assert.ok(slot);
+  const edits = [
+    { slots: [...plan.slots, { ...slot, n: 2 }] },
+    { slots: [{ ...slot, check: "9".repeat(64) }] },
+    { variants: [...plan.variants, "8".repeat(64)] },
+    { evaluation: { ...plan.evaluation, stages: ["answer", "notes"] } },
+  ];
+  for (const edit of edits) {
+    assert.notEqual(keyOf({ ...plan, ...edit }), keyOf(plan), JSON.stringify(edit));
+  }
+});
+
+test("a trial's evaluation hash names the runner protocol, the command and the stages", () => {
+  const plan = SAMPLES.find((sample) => sample.kind === "plan");
+  assert.ok(plan?.kind === "plan");
+  const settings = plan.evaluation;
+  // Pinned. A change here means every stored trial stops counting.
+  assert.equal(
+    evaluationHash(settings),
+    "a87875d3bb53da1fbf3994529140f07435ae232226a9e35082283b541622e0df",
+  );
+  // A trial stored before the protocol was part of the hash does not count.
+  assert.notEqual(
+    evaluationHash(settings),
+    hashJson({ run: settings.run, stages: settings.stages }),
+  );
+  assert.equal(
+    evaluationHash({ ...settings, cases: [], checks: ["9".repeat(64)] }),
+    evaluationHash(settings),
+  );
+  assert.notEqual(evaluationHash({ ...settings, stages: ["other"] }), evaluationHash(settings));
 });
