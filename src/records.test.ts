@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonicalJson, hashJson, keyOf, RECORD_KINDS } from "./records.ts";
+import { canonicalJson, evaluationHash, hashJson, keyOf, RECORD_KINDS } from "./records.ts";
 import { SAMPLES } from "./samples.test-data.ts";
 
 // Pinned keys. A change here means stored records would no longer be found under their old names.
@@ -110,4 +110,25 @@ test("a plan's key changes with any slot, variant or evaluation setting", () => 
   for (const edit of edits) {
     assert.notEqual(keyOf({ ...plan, ...edit }), keyOf(plan), JSON.stringify(edit));
   }
+});
+
+test("a trial's evaluation hash names the runner protocol, the command and the stages", () => {
+  const plan = SAMPLES.find((sample) => sample.kind === "plan");
+  assert.ok(plan?.kind === "plan");
+  const settings = plan.evaluation;
+  // Pinned. A change here means every stored trial stops counting.
+  assert.equal(
+    evaluationHash(settings),
+    "a87875d3bb53da1fbf3994529140f07435ae232226a9e35082283b541622e0df",
+  );
+  // A trial stored before the protocol was part of the hash does not count.
+  assert.notEqual(
+    evaluationHash(settings),
+    hashJson({ run: settings.run, stages: settings.stages }),
+  );
+  assert.equal(
+    evaluationHash({ ...settings, cases: [], checks: ["9".repeat(64)] }),
+    evaluationHash(settings),
+  );
+  assert.notEqual(evaluationHash({ ...settings, stages: ["other"] }), evaluationHash(settings));
 });
