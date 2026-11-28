@@ -72,7 +72,6 @@ function start(
       cwd,
       env,
       stdio: ["ignore", "ignore", "pipe"],
-      windowsHide: true,
     });
     const timer = setTimeout(() => {
       timedOut = true;
