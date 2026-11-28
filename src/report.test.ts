@@ -460,3 +460,44 @@ test("two variants whose trials ran under different evaluation settings are refu
     "the trials of a ran under 2 different evaluation settings",
   );
 });
+
+test("a look made under another grader is counted, and its evidence is not read", async () => {
+  await withProject(wideProject(10), async (directory) => {
+    await cli(directory, "run", "--go");
+    await cli(directory, "grade");
+    const first = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    const before = first.claims.list[0].decision;
+    assert.equal(before.finals, 1);
+    // The same comparison as looked at by an older grader, with evidence that says the opposite.
+    const store = new Store(join(directory, ".molabel"));
+    try {
+      const [mine] = store.list("decision");
+      assert.ok(mine);
+      const flipped = (interval: { estimate: number; low: number; high: number } | null) =>
+        interval === null
+          ? null
+          : { estimate: -interval.estimate, low: -interval.high, high: -interval.low };
+      store.commit({
+        records: [
+          {
+            ...mine.record,
+            grader: "9".repeat(64),
+            evidence: {
+              ...mine.record.evidence,
+              interval: flipped(mine.record.evidence.interval),
+              againstBetter: flipped(mine.record.evidence.againstWorse),
+              againstWorse: flipped(mine.record.evidence.againstBetter),
+            },
+          },
+        ],
+      });
+    } finally {
+      store.close();
+    }
+    const second = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    const after = second.claims.list[0].decision;
+    assert.equal(after.finals, 2);
+    assert.equal(after.result, before.result);
+    assert.deepEqual(after.interval, before.interval);
+  });
+});

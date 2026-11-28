@@ -299,13 +299,13 @@ export function makeReport(
     if (difference !== null) {
       return { state: "refused", difference };
     }
+    // Every look at this check and ordered pair of variants counts, whatever grader or plan
+    // it was made under. The evidence is read only from the look made under this plan and
+    // this grader.
     const comparison = (record: DecisionRecord): boolean =>
-      record.check === check.key &&
-      record.grader === check.graderKey &&
-      record.left === left.key &&
-      record.right === right.key;
+      record.check === check.key && record.left === left.key && record.right === right.key;
     const thisLook = (record: DecisionRecord): boolean =>
-      record.plan === saved.key && comparison(record);
+      record.plan === saved.key && record.grader === check.graderKey && comparison(record);
     // A finished plan's look is decided from its stored evidence when there is some, so every
     // claim on this comparison reads one look, whatever order the claims come in.
     const look = planFinished ? stored.find(thisLook) : undefined;
