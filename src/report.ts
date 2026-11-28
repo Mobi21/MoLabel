@@ -300,7 +300,10 @@ export function makeReport(
       return { state: "refused", difference };
     }
     const comparison = (record: DecisionRecord): boolean =>
-      record.check === check.key && record.left === left.key && record.right === right.key;
+      record.check === check.key &&
+      record.grader === check.graderKey &&
+      record.left === left.key &&
+      record.right === right.key;
     const thisLook = (record: DecisionRecord): boolean =>
       record.plan === saved.key && comparison(record);
     // A finished plan's look is decided from its stored evidence when there is some, so every
@@ -314,6 +317,7 @@ export function makeReport(
         kind: "decision",
         plan: saved.key,
         check: check.key,
+        grader: check.graderKey,
         left: left.key,
         right: right.key,
         evidence,

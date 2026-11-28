@@ -217,6 +217,11 @@ export interface DecisionRecord {
   readonly plan: Hash;
   /** Key of the check the comparison is measured by. */
   readonly check: Hash;
+  /**
+   * Key of the grader whose verdicts were read. A changed grader, such as a new version of
+   * the check code, answers again, so its look is a new one and is not read from the old.
+   */
+  readonly grader: Hash;
   /** Keys of the left and right variant records. */
   readonly left: Hash;
   readonly right: Hash;
@@ -353,7 +358,13 @@ function identityOf(record: AnyRecord): Json {
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
     case "decision":
       // The evidence is left out: a finished plan gives one look per comparison.
-      return { plan: record.plan, check: record.check, left: record.left, right: record.right };
+      return {
+        plan: record.plan,
+        check: record.check,
+        grader: record.grader,
+        left: record.left,
+        right: record.right,
+      };
   }
 }
 

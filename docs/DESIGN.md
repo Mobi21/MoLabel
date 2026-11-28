@@ -162,3 +162,7 @@ With a no-op run command, molabel adds 7.0 ms per trial on the development machi
 From PR4 the probe's store also holds the saved plan, a run record and one claim, so each timed report decides that claim over 1,000 paired slots, after a first report has stored its look. It took a median of 175 ms of 10 runs, with `molabel --version` at 51 ms. The same store without the claim took 160 ms, so deciding one claim adds about 15 ms. PR3's figure of 159 ms is the reference, and 175 ms is 1.10 times it.
 
 - **On Windows it cannot guarantee that every descendant process is ended.** Windows has no process groups, so molabel finds the tree by parent process id with a PowerShell helper, which has 5 seconds to finish. If the helper is missing, fails or runs out of time, molabel ends the command itself and stops waiting 7 seconds after the cut, and descendants may be left running. A process whose parent chain was broken before the helper looked is not found.
+
+### A look belongs to one grader
+
+A decision record's key holds the plan, the check, the grader and the two variants. A changed grader, such as a new version of the check code, answers every slot again. Its look is then a new record, decided from the new verdicts, and the look stored under the old grader is not read.

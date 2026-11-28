@@ -91,6 +91,7 @@ export const SAMPLES: readonly AnyRecord[] = [
     kind: "decision",
     plan: h("6"),
     check: h("1"),
+    grader: h("2"),
     left: h("d"),
     right: h("7"),
     evidence: {
