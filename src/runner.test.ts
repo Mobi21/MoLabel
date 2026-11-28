@@ -251,3 +251,46 @@ writeFileSync(join(process.argv[2], process.env.MOLABEL_CASE + "-" + process.env
   );
   assert.equal(most, 2);
 });
+
+test("an error in one worker is reported only after every running trial has ended", async () => {
+  // Each trial takes a moment, so two are running when the first one is stored.
+  const agent = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+await new Promise((resolve) => setTimeout(resolve, 300));
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "x");
+`;
+  await withProject(
+    {
+      "molabel.toml": configText({
+        run: [process.execPath, "{project}/agent.mjs"],
+        concurrency: 2,
+      }),
+      "cases.jsonl": CASES_TEXT,
+      "agent.mjs": agent,
+    },
+    async (directory) => {
+      const store = new Store(join(directory, ".molabel"));
+      try {
+        const config = loadConfig(directory);
+        const plan = makePlan(config, [], { heldOut: false });
+        let stored = 0;
+        const run = runPlan(plan, config, directory, store, () => {
+          stored += 1;
+          if (stored === 1) {
+            throw new Error("the progress callback broke");
+          }
+        });
+        await assert.rejects(run, /the progress callback broke/);
+        const atRejection = store.count("trial");
+        // The sibling worker finished the trial it was on, and nothing was started after.
+        assert.equal(atRejection, 2);
+        assert.ok(atRejection < plan.tasks.length);
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        assert.equal(store.count("trial"), atRejection, "no trial was still running");
+      } finally {
+        store.close();
+      }
+    },
+  );
+});

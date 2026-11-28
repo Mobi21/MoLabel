@@ -21,7 +21,7 @@ molabel run --json       the same facts as JSON
 
 What the runner does not do:
 
-- It does not sandbox the run command. MoLabel never hands the key to the command, but the command is your project's own code and runs with your file access, so it could read the cases file or the store. If that matters, keep keys out of its reach, for example by pointing `cases` at a file the command is not given a path to.
+- It does not sandbox the run command. MoLabel never hands the key to the command, but the command is your project's own code and runs with your file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
 - Until a later version adds a hash of your project's files to each variant, editing your project's code does not make stored trials stale. After such an edit, results from before and after it can mix.
 - Raising the timeout does not retry trials that already used all their attempts.
 

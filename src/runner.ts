@@ -20,6 +20,8 @@ import type { Store } from "./store.ts";
 const STDERR_TAIL = 2000;
 /** How long to wait for stderr to close after a command's tree is ended. */
 const END_GRACE_MS = 2000;
+/** How long the Windows helper that ends a process tree may take before it is given up on. */
+const TREE_HELPER_DEADLINE_MS = 5_000;
 
 export interface TrialResult {
   readonly trial: TrialRecord;
@@ -66,12 +68,12 @@ function trialEnvironment(task: Task, input: string, output: string): NodeJS.Pro
  * Windows there are no groups, so the tree is found by parent process id, keeping only
  * processes created after the command started so that a reused id is not followed.
  */
-function endTree(pid: number, startedAt: number): Promise<void> {
+function endTree(pid: number, startedAt: number): Promise<boolean> {
   if (process.platform !== "win32") {
     try {
       process.kill(-pid, "SIGKILL");
     } catch {}
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
   const script = `
 $since = [DateTimeOffset]::FromUnixTimeMilliseconds(${startedAt - 100}).UtcDateTime
@@ -96,9 +98,11 @@ for ($round = 0; $round -lt 3; $round++) {
     const killer = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
       stdio: "ignore",
       windowsHide: true,
+      timeout: TREE_HELPER_DEADLINE_MS,
     });
-    killer.once("error", () => resolve());
-    killer.once("close", () => resolve());
+    // False when the helper could not start, failed, or ran past its deadline.
+    killer.once("error", () => resolve(false));
+    killer.once("close", (code) => resolve(code === 0));
   });
 }
 
@@ -138,15 +142,20 @@ function start(
         return;
       }
       cut = why;
-      const ended = child.pid === undefined ? Promise.resolve() : endTree(child.pid, startedAt);
-      void ended.then(() => {
-        if (settled) {
-          return;
+      // The wait is counted from now, so a slow or hung helper cannot stall the trial.
+      grace = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stderr?.destroy();
+        finish({ code: null, signal: null, startError: null });
+      }, TREE_HELPER_DEADLINE_MS + END_GRACE_MS);
+      if (child.pid === undefined) {
+        return;
+      }
+      void endTree(child.pid, startedAt).then((ended) => {
+        // Without the helper, at least the command itself is ended.
+        if (!ended) {
+          child.kill("SIGKILL");
         }
-        grace = setTimeout(() => {
-          child.stderr?.destroy();
-          finish({ code: null, signal: null, startError: null });
-        }, END_GRACE_MS);
       });
     };
     const onStop = (): void => end("stopped");
@@ -296,9 +305,10 @@ export async function runPlan(
 
   const counts = { complete: 0, partial: 0, failed: 0 };
   let next = 0;
+  let broken = false;
   const worker = async (): Promise<void> => {
     for (let task = plan.tasks[next++]; task !== undefined; task = plan.tasks[next++]) {
-      if (stop?.aborted) {
+      if (stop?.aborted || broken) {
         return;
       }
       const result = await runTrial(task, config, project, plan.evaluation, stop);
@@ -314,6 +324,20 @@ export async function runPlan(
     }
   };
   const workers = Math.min(config.concurrency, plan.tasks.length);
-  await Promise.all(Array.from({ length: workers }, worker));
+  // If one worker throws, the others finish the trial they are on and start no more.
+  // The error is reported only after all of them have stopped, so the caller never
+  // releases the run lock while a trial is still running.
+  const ended = await Promise.allSettled(
+    Array.from({ length: workers }, () =>
+      worker().catch((error: unknown) => {
+        broken = true;
+        throw error;
+      }),
+    ),
+  );
+  const failure = ended.find((result) => result.status === "rejected");
+  if (failure?.status === "rejected") {
+    throw failure.reason;
+  }
   return { ran: counts.complete + counts.partial + counts.failed, ...counts };
 }

@@ -59,7 +59,7 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 
 ## What the runner does not do
 
-- **It does not sandbox the run command.** Molabel never hands the key to the command, but the command is the project's own code and runs with the user's file access, so it could read the cases file or the store. If that matters, keep keys out of reach of the system under test, for example by pointing `cases` at a file the command is not given a path to.
+- **It does not sandbox the run command.** Molabel never hands the key to the command, but the command is the project's own code and runs with the user's file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
 - **It does not notice edits to the project's code.** Until PR5 adds a hash of the project's files to a variant, editing the project's code does not make stored trials stale. After such an edit, results from before and after it can mix.
 - **It does not retry exhausted trials when the timeout is raised.** The timeout is not part of a trial's evaluation hash, so raising it does not retry trials that already used all their attempts.
 
@@ -68,3 +68,5 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 Keys are hashes, so inserts land all over the index. Writing 100,000 verdicts in groups of 1,000 took a median of 1,497 ms on the development machine. The same rows written with bare `node:sqlite` took 1,077 ms. `npm run perf:store` repeats the measurement.
 
 With a no-op run command, molabel adds 7.0 ms per trial on the development machine, the median of 10 runs of 50 trials at concurrency 1 (37.5 ms per trial in all, 30.5 ms of it starting the command). About 1.4 ms is making and removing the trial folder, 2.0 ms is the commit with its flushed content file, and the rest is startup and storing the cases, spread over the trials. `npm run perf:run` repeats the measurement.
+
+- **On Windows it cannot guarantee that every descendant process is ended.** Windows has no process groups, so molabel finds the tree by parent process id with a PowerShell helper, which has 5 seconds to finish. If the helper is missing, fails or runs out of time, molabel ends the command itself and stops waiting 7 seconds after the cut, and descendants may be left running. A process whose parent chain was broken before the helper looked is not found.
