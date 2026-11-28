@@ -1,9 +1,0 @@
-{
-  "metadata": {"version": "1.0"},
-  "data": {
-    "items": [
-      {"id": "n1", "content": "Nested item 1"},
-      {"id": "n2", "content": "Nested item 2"}
-    ]
-  }
-}
