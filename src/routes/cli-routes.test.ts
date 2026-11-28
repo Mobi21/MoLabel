@@ -43,7 +43,7 @@ const CLIS: readonly Cli[] = [
     ask: "run -m opencode-go/deepseek-v4.1-flash --format json",
     version: "opencode v2.3.2",
     login: { when: "auth list --format json", stdoutFile: recorded("opencode-auth-list.out") },
-    usage: { inputTokens: 11476, outputTokens: 3, costUsd: 0 },
+    usage: { inputTokens: 11476 + 1792, outputTokens: 3, costUsd: 0 },
   },
   {
     type: "claude-cli",

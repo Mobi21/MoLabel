@@ -20,6 +20,7 @@ molabel report           each claim's decision, then pass rates and measurement 
 molabel report --held-out  include held-out cases
 molabel compare main     run the cases on the working tree and on main, grade both, decide each check
 molabel clean            remove the git worktrees compare keeps
+molabel calibrate        check each AI judge on known-answer items before its verdicts count
 molabel doctor           find the model routes on this machine and test each one
 molabel doctor --fresh   test them again instead of showing the cached result
 ```
@@ -78,6 +79,27 @@ What the runner does not do:
 - Outside a git repository it cannot tell when your files change, so results from before and after an edit can mix. `molabel run` says so.
 - Raising the timeout does not retry trials that already used all their attempts.
 
+## AI judges
+
+A check can be answered by a model instead of code:
+
+```toml
+[checks.helpful]
+by = "judge"
+stage = "answer"
+route = "judge"                 # a [routes.<name>] table
+question = "Does the answer solve the user's problem?"
+key = true                      # also show the judge the case's key
+batch = 1                       # checks per call; part of the judge
+known = "known.jsonl"           # known-answer items for the judge check
+```
+
+A judge's verdicts count only after it passes the judge check. `molabel calibrate` asks it about the items in `known`, one JSON object per line: `{"output": "...", "answer": "yes"}`, with `"key"` if the check shows the key. Anyone, or a model, can write them. By default a judge passes with at least 5 items of each answer and 90% of each answered right (`known_min`, `known_pass`), so a judge that always says yes fails. Until a judge passes, `grade` does not ask it and its claims say "cannot tell: the judge is not checked". The report says how each judge was checked.
+
+The output is shown to the judge as data between marked lines, with instructions to ignore anything it asks. A judge that cannot answer gives "unknown", never "no". A changed question, model, route or batch size is a new judge: it needs its own check, and it grades the stored outputs again without rerunning anything. `grade` prints the tokens and cost of its judge calls. If a route hits a usage limit, grading stops, keeps what it graded, exits with code 4, and the same command carries on later.
+
+`people = "none"` turns off every human step. No check can be answered by a person yet, so nothing waits for input.
+
 ## Which models can I use?
 
 `molabel doctor` looks for the model access already on your machine: the OpenCode, Claude and Codex CLIs you are logged in to, Ollama on its usual port, and any route your `molabel.toml` names. It asks each one a one-line question with a 20 second limit and prints a row per route: ready, not installed, not logged in, or error, with the version, the login, the usage limit where the route reports one, how long the question took, and which route it suggests as a judge and which as a fallback. A second `doctor` shows the saved result and when it was checked; `--fresh` checks again. `--json` prints the same facts. Each fresh check costs one small question per ready route.
@@ -121,7 +143,9 @@ npm run check:report
 npm run check:decision
 npm run check:compare
 npm run check:doctor
+npm run check:judge
 npm run perf:report
 npm run perf:worktree
 npm run perf:doctor
+npm run perf:grade
 ```

@@ -255,6 +255,43 @@ export interface DiscardRecord {
   readonly reason: string;
 }
 
+/**
+ * One judge check: a judge's answers to a project's known-answer items, and whether they met
+ * the pass rule. Keyed by the judge's grader, the items file and the rule, so a changed judge,
+ * item or rule needs a check of its own. Added in PR7; stores written before it still load.
+ */
+export interface CalibrationRecord {
+  readonly v: number;
+  readonly kind: "calibration";
+  readonly grader: Hash;
+  /** Hash of the known-answer items file as read. */
+  readonly known: Hash;
+  /** The pass rule: at least `minPerAnswer` items of each answer, and `share` right in each. */
+  readonly rule: { readonly share: number; readonly minPerAnswer: number };
+  /** Items whose right answer is yes, and how many the judge got right; the same for no. */
+  readonly yes: { readonly items: number; readonly right: number };
+  readonly no: { readonly items: number; readonly right: number };
+  readonly passed: boolean;
+}
+
+/**
+ * One call to a judge's route and what it used, as the route reports it: null where it does
+ * not. Added in PR7; stores written before it still load.
+ */
+export interface UsageRecord {
+  readonly v: number;
+  readonly kind: "usage";
+  readonly grader: Hash;
+  /** Hash of the prompt sent. */
+  readonly prompt: Hash;
+  /** When the call ended, so the same prompt sent twice is two calls. */
+  readonly at: string;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly costUsd: number | null;
+  readonly seconds: number;
+}
+
 export type AnyRecord =
   | CaseRecord
   | VariantRecord
@@ -268,7 +305,9 @@ export type AnyRecord =
   | PlanRecord
   | RunRecord
   | DecisionRecord
-  | DiscardRecord;
+  | DiscardRecord
+  | CalibrationRecord
+  | UsageRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -287,6 +326,8 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "run",
   "decision",
   "discard",
+  "calibration",
+  "usage",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -394,6 +435,10 @@ function identityOf(record: AnyRecord): Json {
     }
     case "discard":
       return { trial: record.trial };
+    case "calibration":
+      return { grader: record.grader, known: record.known, rule: record.rule };
+    case "usage":
+      return { grader: record.grader, prompt: record.prompt, at: record.at };
   }
 }
 

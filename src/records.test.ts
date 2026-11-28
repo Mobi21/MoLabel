@@ -18,6 +18,8 @@ const PINNED: Record<string, string> = {
   run: "ad07c75d25ac9ab4f7abea0345a1c00dc6d3fb7c2e448fab58952ed7d67c7f1a",
   decision: "99dd4669be2512fa736fe3eb6f485e496256a9b93409abbf9f847c06607a1b6e",
   discard: "3acd33774d0adef9fa605b3f37382f8d34ae0cbafa4bb3738bcb826304c32496",
+  calibration: "94571a9402a1904e4d0c8b98ccaf4555b2c47c66ab5ec42c9c676a3a831eea75",
+  usage: "1e6a623dbb8e3a2f14b1111262acd9a778deebc5fd0f2ee5e8b33435ceb88f90",
 };
 
 test("there is one sample of every record kind", () => {

@@ -11,6 +11,21 @@ import {
 } from "./types.ts";
 
 /**
+ * All the input the call sent: opencode counts cached input apart, under `cache.read` and
+ * `cache.write`, so they are added, as claude's are.
+ */
+function inputTokens(tokens: unknown): number | null {
+  const input = numberOrNull(field(tokens, "input"));
+  if (input === null) {
+    return null;
+  }
+  const cache = field(tokens, "cache");
+  return (
+    input + (numberOrNull(field(cache, "read")) ?? 0) + (numberOrNull(field(cache, "write")) ?? 0)
+  );
+}
+
+/**
  * Reads `opencode run --format json` output: JSON lines whose `part.type` is "text" hold the
  * reply, the one whose `part.type` is "step-finish" holds `tokens` and `cost`, and an event of
  * type "error" holds `error.message`.
@@ -39,7 +54,7 @@ export function readOpencode(stdout: string, seconds: number): Answer | null {
     ok: true,
     text: texts.map((part) => String(field(part, "text") ?? "")).join(""),
     usage: {
-      inputTokens: numberOrNull(field(tokens, "input")),
+      inputTokens: inputTokens(tokens),
       outputTokens: numberOrNull(field(tokens, "output")),
       costUsd: numberOrNull(field(finish, "cost")),
     },
