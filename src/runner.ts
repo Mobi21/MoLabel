@@ -156,6 +156,8 @@ export function runCommand(
     let cut: Ended["cut"] = null;
     let settled = false;
     let grace: NodeJS.Timeout | undefined;
+    /** Settles once the tree helper is done, after a cut. */
+    let treeEnded: Promise<unknown> = Promise.resolve();
     const startedAt = Date.now();
     const child = spawn(command as string, args, {
       cwd,
@@ -189,7 +191,7 @@ export function runCommand(
       if (child.pid === undefined) {
         return;
       }
-      void endTree(child.pid, startedAt).then((ended) => {
+      treeEnded = endTree(child.pid, startedAt).then((ended) => {
         // Without the helper, at least the command itself is ended.
         if (!ended) {
           child.kill("SIGKILL");
@@ -216,7 +218,11 @@ export function runCommand(
       child.stdin?.end(io.input);
     }
     child.once("error", (error) => finish({ code: null, signal: null, startError: error }));
-    child.once("close", (code, signal) => finish({ code, signal, startError: null }));
+    // After a cut the command can close before the helper has ended its descendants, which
+    // may still hold its folder, so the result waits for the helper too.
+    child.once("close", (code, signal) => {
+      void treeEnded.then(() => finish({ code, signal, startError: null }));
+    });
   });
 }
 
