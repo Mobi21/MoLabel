@@ -28,7 +28,9 @@
     "perf:store": "node scripts/perf-store.mjs",
     "perf:run": "node scripts/perf-run.mjs",
     "perf:report": "node scripts/perf-report.mjs",
-    "perf:worktree": "node scripts/perf-worktree.mjs"
+    "perf:worktree": "node scripts/perf-worktree.mjs",
+    "check:doctor": "node scripts/doctor-test.mjs",
+    "perf:doctor": "node scripts/perf-doctor.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

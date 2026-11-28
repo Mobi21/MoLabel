@@ -1,0 +1,23 @@
+[
+  {
+    "id": "opencode-go",
+    "name": "OpenCode Go",
+    "connections": [
+      {
+        "type": "credential",
+        "label": "API key",
+        "method": "key"
+      }
+    ]
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "connections": [
+      {
+        "type": "env",
+        "name": "OPENROUTER_API_KEY"
+      }
+    ]
+  }
+]

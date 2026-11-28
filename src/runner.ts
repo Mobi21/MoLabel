@@ -20,6 +20,8 @@ import {
 import type { Store } from "./store.ts";
 
 const STDERR_TAIL = 2000;
+/** The most stdout a command may print when it is read. More than this ends the command. */
+const STDOUT_LIMIT = 8 * 1024 * 1024;
 /** How long to wait for stderr to close after a command's tree is ended. */
 const END_GRACE_MS = 2000;
 /** How long the Windows helper that ends a process tree may take before it is given up on. */
@@ -55,8 +57,18 @@ export interface Ended {
   readonly signal: NodeJS.Signals | null;
   readonly startError: Error | null;
   /** Why molabel ended the command, when it did not end by itself. */
-  readonly cut: "timeout" | "stopped" | null;
+  readonly cut: "timeout" | "stopped" | "overflow" | null;
   readonly stderr: string;
+  /** What the command printed, when `io.stdout` asked for it; otherwise empty. */
+  readonly stdout: string;
+}
+
+/** What a command reads and what of its output is kept. By default its input is closed. */
+export interface CommandIo {
+  /** Written to the command's input, which is then closed. */
+  readonly input?: string;
+  /** Keep what the command prints. */
+  readonly stdout?: boolean;
 }
 
 /** Our environment, minus any MOLABEL_ variable it inherited, plus `extra`. */
@@ -125,8 +137,9 @@ for ($round = 0; $round -lt 3; $round++) {
 }
 
 /**
- * Starts a project command without a shell and with its input closed. At `timeoutMs`, or when
- * `stop` is aborted, it ends the command and every process it started.
+ * Starts a command without a shell and with its input closed, or given `io.input` and then
+ * closed. At `timeoutMs`, or when `stop` is aborted, it ends the command and every process it
+ * started.
  */
 export function runCommand(
   argv: readonly string[],
@@ -134,21 +147,25 @@ export function runCommand(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   stop: AbortSignal | undefined,
+  io: CommandIo = {},
 ): Promise<Ended> {
   return new Promise((resolve) => {
     const [command, ...args] = argv;
     let stderr = "";
+    let stdout = "";
     let cut: Ended["cut"] = null;
     let settled = false;
     let grace: NodeJS.Timeout | undefined;
+    /** Settles once the tree helper is done, after a cut. */
+    let treeEnded: Promise<unknown> = Promise.resolve();
     const startedAt = Date.now();
     const child = spawn(command as string, args, {
       cwd,
       env,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: [io.input === undefined ? "ignore" : "pipe", io.stdout ? "pipe" : "ignore", "pipe"],
       detached: process.platform !== "win32",
     });
-    const finish = (ended: Omit<Ended, "cut" | "stderr">): void => {
+    const finish = (ended: Omit<Ended, "cut" | "stderr" | "stdout">): void => {
       if (settled) {
         return;
       }
@@ -156,10 +173,10 @@ export function runCommand(
       clearTimeout(timer);
       clearTimeout(grace);
       stop?.removeEventListener("abort", onStop);
-      resolve({ ...ended, cut, stderr });
+      resolve({ ...ended, cut, stderr, stdout });
     };
     // A process that survives the kill could hold stderr open for ever, so stop waiting.
-    const end = (why: "timeout" | "stopped"): void => {
+    const end = (why: "timeout" | "stopped" | "overflow"): void => {
       if (cut !== null || settled) {
         return;
       }
@@ -168,12 +185,13 @@ export function runCommand(
       grace = setTimeout(() => {
         child.kill("SIGKILL");
         child.stderr?.destroy();
+        child.stdout?.destroy();
         finish({ code: null, signal: null, startError: null });
       }, TREE_HELPER_DEADLINE_MS + END_GRACE_MS);
       if (child.pid === undefined) {
         return;
       }
-      void endTree(child.pid, startedAt).then((ended) => {
+      treeEnded = endTree(child.pid, startedAt).then((ended) => {
         // Without the helper, at least the command itself is ended.
         if (!ended) {
           child.kill("SIGKILL");
@@ -187,8 +205,24 @@ export function runCommand(
     child.stderr?.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-STDERR_TAIL);
     });
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > STDOUT_LIMIT) {
+        end("overflow");
+      }
+    });
+    if (io.input !== undefined) {
+      // A command that exits without reading its input must not crash molabel.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(io.input);
+    }
     child.once("error", (error) => finish({ code: null, signal: null, startError: error }));
-    child.once("close", (code, signal) => finish({ code, signal, startError: null }));
+    // After a cut the command can close before the helper has ended its descendants, which
+    // may still hold its folder, so the result waits for the helper too.
+    child.once("close", (code, signal) => {
+      void treeEnded.then(() => finish({ code, signal, startError: null }));
+    });
   });
 }
 
@@ -199,6 +233,9 @@ export function failureReason(ended: Ended, command: string, timeoutMs: number):
   }
   if (ended.cut === "timeout") {
     return `timed out after ${timeoutMs / 1000} s`;
+  }
+  if (ended.cut === "overflow") {
+    return `printed more than ${STDOUT_LIMIT / 1024 / 1024} MB`;
   }
   if (ended.code === 0) {
     return null;

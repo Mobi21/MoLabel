@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"constructed"}
+{"type":"turn.started"}
+{"type":"error","message":"You've hit your usage limit. Try again at 9:41 PM."}
+{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again at 9:41 PM."}}

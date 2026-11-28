@@ -4,7 +4,7 @@
 
 MoLabel tells you whether a change to your agent system made it better, and how sure that answer is.
 
-This repository was restarted from zero on 28 November 2026. It can run a project's cases, grade the stored outputs with code checks, print each variant's pass rate, and say for each claim whether one variant is better, worse, or whether it cannot tell yet. `molabel compare main` runs the same cases on your working tree and on another git ref and tells you whether your change made things better. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
+This repository was restarted from zero on 28 November 2026. It can run a project's cases, grade the stored outputs with code checks, print each variant's pass rate, and say for each claim whether one variant is better, worse, or whether it cannot tell yet. `molabel compare main` runs the same cases on your working tree and on another git ref and tells you whether your change made things better. `molabel doctor` finds the models you can use on this machine. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run
 
@@ -20,6 +20,8 @@ molabel report           each claim's decision, then pass rates and measurement 
 molabel report --held-out  include held-out cases
 molabel compare main     run the cases on the working tree and on main, grade both, decide each check
 molabel clean            remove the git worktrees compare keeps
+molabel doctor           find the model routes on this machine and test each one
+molabel doctor --fresh   test them again instead of showing the cached result
 ```
 
 ## Did my change help?
@@ -76,6 +78,30 @@ What the runner does not do:
 - Outside a git repository it cannot tell when your files change, so results from before and after an edit can mix. `molabel run` says so.
 - Raising the timeout does not retry trials that already used all their attempts.
 
+## Which models can I use?
+
+`molabel doctor` looks for the model access already on your machine: the OpenCode, Claude and Codex CLIs you are logged in to, Ollama on its usual port, and any route your `molabel.toml` names. It asks each one a one-line question with a 20 second limit and prints a row per route: ready, not installed, not logged in, or error, with the version, the login, the usage limit where the route reports one, how long the question took, and which route it suggests as a judge and which as a fallback. A second `doctor` shows the saved result and when it was checked; `--fresh` checks again. `--json` prints the same facts. Each fresh check costs one small question per ready route.
+
+MoLabel starts your own installed CLI and never reads its login files. It never prints a key. Name routes in `molabel.toml`; judges will use them in a later version:
+
+```toml
+[routes.judge]
+type = "opencode-cli"            # or "claude-cli", "codex-cli", "openai-http", "fake"
+model = "opencode-go/deepseek-v4.1-flash"
+
+[routes.local]
+type = "openai-http"             # any OpenAI-compatible endpoint, such as Ollama
+url = "http://localhost:11434/v1"
+model = "qwen3:8b"
+key_env = "MY_KEY"               # the environment variable holding the key, never the key
+
+[routes.scripted]
+type = "fake"                    # replays replies.json, to test with no model and no cost
+script = "replies.json"
+```
+
+A fake script is `{"replies": [...]}`. Each reply has an optional `when`, text the prompt must contain, and one of `text`, `malformed`, `error`, `limit` or `"hang": true`. A route also takes `timeout` in seconds, and a CLI route takes `command` to start a program other than the one on PATH.
+
 The earlier labeling workbench is kept under the tag `legacy-2026-11`.
 
 ## Develop
@@ -94,6 +120,8 @@ npm run check:resume
 npm run check:report
 npm run check:decision
 npm run check:compare
+npm run check:doctor
 npm run perf:report
 npm run perf:worktree
+npm run perf:doctor
 ```
