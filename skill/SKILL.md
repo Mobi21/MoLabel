@@ -1,5 +1,4 @@
 ---
-
 name: molabel
 description: Use MoLabel to find out whether a change to an agent project made it better. Use it when asked whether a change to a prompt, an agent, a model or its settings helped or hurt, when asked to set up evals for an agent project, or when a change should be gated on quality in CI.
 ---
