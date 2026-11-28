@@ -29,6 +29,7 @@ Each record carries a version number, `v`. A later version may add a field, and 
 | `verdict`     | One grader's answer to one check               | `check`, `outputs`, `context`, `grader`                                    |
 | `measurement` | A named number for one trial                   | `trial`, `name`                                                            |
 | `claim`       | A sentence naming one measure and two variants | `text`, `measure`, `left`, `right`, `improveBy`, `regressBy`, `claimsFile` |
+| `plan`        | What a run set out to do                       | `evaluation`, `variants`, `slots`                                          |
 
 The exact shapes are in `src/records.ts`. The points below are the ones that are easy to miss.
 
@@ -38,7 +39,24 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 - **A verdict** covers one or more outputs, in the order they were shown. Its value is `yes`, `no`, `unknown` with a reason, a score, or a pick. Its key leaves the value out, so one grader gives one answer per check, outputs and context.
 - **A grader's identity** is everything that could change its answers. For a model judge that is the route, the model, the prompt and the batch size.
 - **A claim** records `claimsFile`, the hash of the claims file it came from, which is fixed before a run starts.
+- **A plan** holds the evaluation settings, the variants and every expected comparison slot: family, case, trial number, stage and check. A slot names its case by the case record's key, not its id. `check` is null until checks exist, so adding checks makes new slots and leaves a plan saved earlier as it was. The plan was added after the first version of the store. Records written before it still load, and its kind keeps `v` at 1 because no earlier shape changed.
+- **The evaluation settings** are what two variants in a comparison must share: the run command as written, the stages, the keys of every case in the config (held-out ones included) and the keys of the checks. `TrialRecord.evaluation` is the hash of them, and the plan stores them in full so a later refusal can name what differs. Editing, adding or removing a case changes them, and every trial then runs again.
+
+## Running
+
+`molabel run` reads `molabel.toml` from the project folder and prints the plan. `molabel run --go` saves the plan and runs what is left. Running the same command again resumes.
+
+- **The config** names `run`, the command for one case as an argument list; `cases`, a JSON Lines file; `stages`, the outputs a trial writes; and one `[variants.<name>]` table per variant, holding the settings it changes. Optional: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4) and `held_out`, a list of case ids. The file is read by a small reader for the part of TOML these need, and anything else is refused with its line.
+- **A case** is one line of the cases file: `id` and `input`, and optionally `key`, `family` (default the id), `group` (default the family) and `heldOut`. A family in two groups is refused.
+- **The plan** is a pure function of the config and the stored trials. It is the same whatever is stored, so a resume finds it already saved and leaves it unchanged. Held-out cases are in it only with `--held-out`, which makes a different plan under the same evaluation settings, so the trials of the other cases are reused.
+- **A trial** runs the command without a shell, with its input closed, in a fresh empty folder outside the project that holds only `input`, the case input, and `output`. `{project}` in the command is replaced by the project folder. The command gets `MOLABEL_INPUT`, `MOLABEL_OUTPUT`, `MOLABEL_SETTINGS` (the variant's settings as JSON), `MOLABEL_CASE` and `MOLABEL_TRIAL`, and any `MOLABEL_` variable molabel itself inherited is removed. The key is in none of these.
+- **Outputs** are files in `output`, one per declared stage, named after it. A trial is `complete` when it exits 0 with every stage, `partial` when it exits 0 with some missing, and `failed` when it crashes, times out, cannot start, or writes a file that is not a declared stage. A failed trial stores its reason and no outputs.
+- **Retries.** A slot with a complete or partial attempt is done. A slot whose latest attempt failed is run again with the next `attempt` number, up to 3 attempts in all. Each failed attempt stays stored. Partial trials are not retried: the command ran to the end and chose what to write.
+- **One writer.** The commands only write files. This process reads them and commits each trial as one group as soon as it ends, before starting the next command in its place. With `concurrency = 1` a trial therefore starts only after the one before it is stored.
+- **Not handled.** A timeout ends the command molabel started, not processes that command started in turn. A killed molabel does not end the commands it was running, and leaves their trial folders in the system's temporary folder. Their trials were not stored, so the next run does them again.
 
 ## Speed
 
 Keys are hashes, so inserts land all over the index. Writing 100,000 verdicts in groups of 1,000 took a median of 1,497 ms on the development machine. The same rows written with bare `node:sqlite` took 1,077 ms. `npm run perf:store` repeats the measurement.
+
+With a no-op run command, molabel adds 7.0 ms per trial on the development machine, the median of 10 runs of 50 trials at concurrency 1 (37.5 ms per trial in all, 30.5 ms of it starting the command). About 1.4 ms is making and removing the trial folder, 2.0 ms is the commit with its flushed content file, and the rest is startup and storing the cases, spread over the trials. `npm run perf:run` repeats the measurement.
