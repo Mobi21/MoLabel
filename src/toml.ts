@@ -218,8 +218,19 @@ class Reader {
     if (word === "false") {
       return false;
     }
-    if (INTEGER.test(word) || FLOAT.test(word)) {
-      return Number(word);
+    if (INTEGER.test(word)) {
+      const value = Number(word);
+      if (!Number.isSafeInteger(value)) {
+        this.fail(`integer ${word} is outside the safe integer range`);
+      }
+      return value;
+    }
+    if (FLOAT.test(word)) {
+      const value = Number(word);
+      if (!Number.isFinite(value)) {
+        this.fail(`${word} is not a finite number`);
+      }
+      return value;
     }
     return this.fail(word === "" ? "expected a value" : `unsupported value ${word}`);
   }
@@ -246,6 +257,23 @@ class Reader {
 
 function isTable(value: TomlValue | undefined): value is MutableTable {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Own properties only, so a name such as `__proto__`, `constructor` or `toString` is an
+ * ordinary name and never reaches or changes what every object inherits.
+ */
+function own(table: MutableTable, key: string): TomlValue | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+function define(table: MutableTable, key: string, value: TomlValue): void {
+  Object.defineProperty(table, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 export function parseToml(text: string, file: string): TomlDocument {
@@ -278,10 +306,10 @@ export function parseToml(text: string, file: string): TomlDocument {
       }
       let table = root;
       for (const [index, key] of keys.entries()) {
-        const existing = table[key];
+        const existing = own(table, key);
         if (existing === undefined) {
           const created: MutableTable = {};
-          table[key] = created;
+          define(table, key, created);
           table = created;
           lines.set(keys.slice(0, index + 1).join("."), reader.line);
         } else if (isTable(existing)) {
@@ -309,7 +337,7 @@ export function parseToml(text: string, file: string): TomlDocument {
     if (Object.hasOwn(current, key)) {
       reader.fail(`${prefix}${key} is defined twice`);
     }
-    current[key] = reader.value();
+    define(current, key, reader.value());
     lines.set(`${prefix}${key}`, line);
     reader.endLine();
   }
