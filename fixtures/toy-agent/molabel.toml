@@ -1,0 +1,13 @@
+# A toy project for testing MoLabel. The sloppy variant drops carries, so it is wrong on
+# the 10 of 50 cases that need one. cases.jsonl is written by make-cases.mjs.
+run = ["node", "{project}/agent.mjs"]
+cases = "cases.jsonl"
+stages = ["answer"]
+concurrency = 1
+timeout = 30
+
+[variants.careful]
+carry = true
+
+[variants.sloppy]
+carry = false
