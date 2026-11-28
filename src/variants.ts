@@ -8,6 +8,21 @@ import type { Hash } from "./records.ts";
 /** A git command failed, or git could not be started. */
 export class GitError extends Error {}
 
+/**
+ * The repository has an initialized submodule, or a repository inside it, so its tree would
+ * record only the submodule's commit and miss edits inside it.
+ */
+export class SubmoduleError extends GitError {
+  readonly paths: readonly string[];
+
+  constructor(paths: readonly string[]) {
+    super(
+      `this repository has initialized submodules (${paths.join(", ")}), which molabel does not support yet: it cannot see edits inside a submodule, so it neither hashes the working tree nor compares it`,
+    );
+    this.paths = paths;
+  }
+}
+
 /** Runs git without a shell, with its input closed, and returns what it printed. */
 export function git(args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv): string {
   const result = spawnSync("git", args, {
@@ -74,7 +89,8 @@ export function findRepo(project: string): Repo | null {
  * that are not ignored, and the ignored paths listed in `inputs`. The store folder is never
  * part of it. It is computed in a copy of the index, so the user's index, stash and files are
  * untouched; git writes the blobs it hashes to its object store, as `git stash create` does.
- * A clean checkout with no untracked files or inputs gives the tree of HEAD.
+ * A clean checkout with no untracked files or inputs gives the tree of HEAD. Throws
+ * `SubmoduleError` when the tree would hold an initialized submodule or nested repository.
  */
 export function workingTreeHash(project: string, repo: Repo, inputs: readonly string[]): Hash {
   const folder = mkdtempSync(join(tmpdir(), "molabel-index-"));
@@ -96,6 +112,14 @@ export function workingTreeHash(project: string, repo: Repo, inputs: readonly st
       project,
       env,
     );
+    const submodules = git(["ls-files", "--stage", "-z"], repo.root, env)
+      .split("\0")
+      .filter((entry) => entry.startsWith("160000 "))
+      .map((entry) => entry.slice(entry.indexOf("\t") + 1))
+      .filter((path) => existsSync(join(repo.root, path, ".git")));
+    if (submodules.length > 0) {
+      throw new SubmoduleError(submodules);
+    }
     return git(["write-tree"], project, env).trim();
   } finally {
     rmSync(folder, { recursive: true, force: true });

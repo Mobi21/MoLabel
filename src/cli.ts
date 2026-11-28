@@ -26,7 +26,14 @@ import { makeReport, type Report, reportText } from "./report.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
 import { Store } from "./store.ts";
 import { LineError, parseToml } from "./toml.ts";
-import { findRepo, GitError, type Repo, resolveRef, workingTreeHash } from "./variants.ts";
+import {
+  findRepo,
+  GitError,
+  type Repo,
+  resolveRef,
+  SubmoduleError,
+  workingTreeHash,
+} from "./variants.ts";
 import {
   prepareWorktree,
   removeWorktrees,
@@ -144,11 +151,15 @@ function storedTrials(project: string): { trials: TrialRecord[]; discarded: Set<
   }));
 }
 
-/** The config, its git checkout, and the working tree's hash, or null outside git. */
+/**
+ * The config, its git checkout, and the working tree's hash. The hash is null outside git and
+ * in a repository with initialized submodules, and `untracked` then says why.
+ */
 interface Project {
   readonly config: Config;
   readonly repo: Repo | null;
   readonly tree: Hash | null;
+  readonly untracked: string | null;
 }
 
 /**
@@ -165,8 +176,21 @@ function loadProject(project: string): Project {
     );
   }
   const repo = findRepo(project);
-  const tree = repo === null ? null : workingTreeHash(project, repo, config.inputs);
-  return { config: onTree(config, tree), repo, tree };
+  if (repo === null) {
+    const untracked =
+      "Not in a git repository, so edits to the project's files do not make stored trials stale.";
+    return { config: onTree(config, null), repo, tree: null, untracked };
+  }
+  try {
+    const tree = workingTreeHash(project, repo, config.inputs);
+    return { config: onTree(config, tree), repo, tree, untracked: null };
+  } catch (error) {
+    if (!(error instanceof SubmoduleError)) {
+      throw error;
+    }
+    const untracked = `This repository has initialized submodules (${error.paths.join(", ")}), and molabel cannot see edits inside a submodule yet, so it does not hash the tree: edits to the project's files do not make stored trials stale.`;
+    return { config: onTree(config, null), repo, tree: null, untracked };
+  }
 }
 
 /**
@@ -258,7 +282,7 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
   const project = options.cwd;
   // Hashed before the lock is taken: any change after this hash, before or during the
   // trials, is caught by the hash after them.
-  const { config, repo, tree } = loadProject(project);
+  const { config, repo, tree, untracked } = loadProject(project);
   // Held from before the stored trials are read until the last trial is committed, so two
   // runs never plan and run the same trial.
   const lock = flags.has("--go") ? takeRunLock(join(project, STORE_DIR)) : null;
@@ -296,13 +320,9 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
         store.close();
       }
     }
-    const untracked =
-      repo === null
-        ? "Not in a git repository, so edits to the project's files do not make stored trials stale.\n"
-        : "";
     const stdout = flags.has("--json")
       ? `${JSON.stringify({ ...planFacts(plan, ran), tree, discarded: changed !== null }, null, 2)}\n`
-      : `${planText(plan, ran)}${untracked}${changed === null ? "" : `${changed}\n`}`;
+      : `${planText(plan, ran)}${untracked === null ? "" : `${untracked}\n`}${changed === null ? "" : `${changed}\n`}`;
     if (options.stop?.aborted && ran !== null) {
       return {
         exitCode: EXIT_STOPPED,
@@ -526,7 +546,17 @@ async function compareCommand(
     ];
     if (working.key === other.key) {
       lines.push(`The working tree has the same files as ${ref}, so there is nothing to compare.`);
-      return { exitCode: EXIT_OK, stdout: `${lines.join("\n")}\n`, stderr: "" };
+      const facts = {
+        ref,
+        commit: target.commit,
+        trees: { working: before, ref: target.tree },
+        identical: true,
+        ran: { working: 0, ref: 0 },
+      };
+      const stdout = flags.has("--json")
+        ? `${JSON.stringify(facts, null, 2)}\n`
+        : `${lines.join("\n")}\n`;
+      return { exitCode: EXIT_OK, stdout, stderr: "" };
     }
     const worktree = await prepareWorktree({
       repo,
@@ -599,6 +629,7 @@ async function compareCommand(
         ref,
         commit: target.commit,
         trees: { working: before, ref: target.tree },
+        identical: false,
         worktree: {
           folder: worktree.folder,
           made: worktree.made,
