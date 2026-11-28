@@ -31,3 +31,4 @@ jobs:
       - run: npm run check:decision
       - run: npm run check:compare
       - run: npm run check:doctor
+      - run: npm run check:judge
