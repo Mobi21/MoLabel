@@ -497,13 +497,13 @@ test("clean and remaking forget no registration that is not exactly molabel's", 
       worktrees.longer = entry(join(box, name));
     });
     const cleaned = clean();
+    for (const path of all) {
+      assert.ok(listed(root).includes(path), `${path} is still registered`);
+    }
     assert.deepEqual(cleaned.removed, []);
     assert.equal(cleaned.left.length, 3);
     for (const left of cleaned.left) {
       assert.match(left, /molabel removed nothing from git/);
-    }
-    for (const path of all) {
-      assert.ok(listed(root).includes(path), `${path} is still registered`);
     }
 
     // Remaking a worktree whose record names the user's path.

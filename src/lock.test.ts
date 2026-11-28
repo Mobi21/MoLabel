@@ -38,8 +38,10 @@ test("a store folder that is a link is refused, and nothing is written through i
     mkdirSync(elsewhere);
     const store = join(folder, ".molabel");
     symlinkSync(elsewhere, store, process.platform === "win32" ? "junction" : "dir");
-    assert.throws(() => takeRunLock(store), StoreFolderError);
-    assert.throws(() => takeRunLock(store), /\.molabel is a link/);
+    // Released at once if taken, so a lock that wrongly succeeds still lets the folder go.
+    const take = () => takeRunLock(store).release();
+    assert.throws(take, StoreFolderError);
+    assert.throws(take, /\.molabel is a link/);
     assert.deepEqual(readdirSync(elsewhere), []);
   } finally {
     rmSync(folder, { recursive: true, force: true });
@@ -54,7 +56,10 @@ test("the lock never writes over a file at its temporary name", () => {
     mkdirSync(store);
     const temporary = join(store, `run.pid.${process.pid}.tmp`);
     writeFileSync(temporary, "mine");
-    assert.throws(() => takeRunLock(store), /is there already, so molabel will not write it/);
+    assert.throws(
+      () => takeRunLock(store).release(),
+      /is there already, so molabel will not write it/,
+    );
     assert.equal(readFileSync(temporary, "utf8"), "mine");
     // The failed attempt let go of the lock.
     rmSync(temporary);

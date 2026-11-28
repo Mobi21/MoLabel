@@ -589,7 +589,7 @@ async function compareCommand(
       claimsFile: claims.hash,
     };
     const failureNote =
-      worktree.dependencies.how === "none"
+      worktree.dependencies.how === "none" && projectProblem === null
         ? `it ran in a fresh git worktree of ${ref}, where nothing is installed; molabel.toml sets neither setup nor link`
         : null;
     const heldOut = flags.has("--held-out");
