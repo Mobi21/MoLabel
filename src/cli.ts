@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
+import { LockedError, takeRunLock } from "./lock.ts";
 import { makePlan, type Plan } from "./plan.ts";
 import type { TrialRecord } from "./records.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
@@ -12,6 +13,8 @@ export const EXIT_OK = 0;
 export const EXIT_TRIALS_FAILED = 1;
 export const EXIT_USAGE = 64;
 export const EXIT_CONFIG = 78;
+/** Another run --go holds the project. */
+export const EXIT_LOCKED = 75;
 /** Stopped by Ctrl+C. Running the same command again resumes. */
 export const EXIT_STOPPED = 130;
 
@@ -116,44 +119,50 @@ function planText(plan: Plan, ran: RunSummary | null): string {
 async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
   const project = options.cwd;
   const config = loadConfig(project);
-  const plan = makePlan(config, storedTrials(project), { heldOut: flags.has("--held-out") });
-  let ran: RunSummary | null = null;
-  if (flags.has("--go") && plan.tasks.length === 0) {
-    ran = { ran: 0, complete: 0, partial: 0, failed: 0 };
-  } else if (flags.has("--go")) {
-    const store = new Store(join(project, STORE_DIR));
-    try {
-      let stored = 0;
-      ran = await runPlan(
-        plan,
-        config,
-        project,
-        store,
-        (trial, task) => {
-          stored += 1;
-          options.progress?.(
-            `[${stored}/${plan.tasks.length}] ${task.variant.name} ${task.case.record.id} trial ${task.n} attempt ${task.attempt}: ${trial.status}${trial.reason === null ? "" : ` (${trial.reason})`}`,
-          );
-        },
-        options.stop,
-      );
-    } finally {
-      store.close();
+  // Held from before the stored trials are read until the last trial is committed, so two
+  // runs never plan and run the same trial.
+  const lock = flags.has("--go") ? takeRunLock(join(project, STORE_DIR)) : null;
+  try {
+    const plan = makePlan(config, storedTrials(project), { heldOut: flags.has("--held-out") });
+    let ran: RunSummary | null = null;
+    if (flags.has("--go") && plan.tasks.length === 0) {
+      ran = { ran: 0, complete: 0, partial: 0, failed: 0 };
+    } else if (flags.has("--go")) {
+      const store = new Store(join(project, STORE_DIR));
+      try {
+        let stored = 0;
+        ran = await runPlan(
+          plan,
+          config,
+          project,
+          store,
+          (trial, task) => {
+            stored += 1;
+            options.progress?.(
+              `[${stored}/${plan.tasks.length}] ${task.variant.name} ${task.case.record.id} trial ${task.n} attempt ${task.attempt}: ${trial.status}${trial.reason === null ? "" : ` (${trial.reason})`}`,
+            );
+          },
+          options.stop,
+        );
+      } finally {
+        store.close();
+      }
     }
+    const stdout = flags.has("--json")
+      ? `${JSON.stringify(planFacts(plan, ran), null, 2)}\n`
+      : planText(plan, ran);
+    if (options.stop?.aborted && ran !== null) {
+      return {
+        exitCode: EXIT_STOPPED,
+        stdout,
+        stderr: `molabel: stopped after storing ${ran.ran} trials. Run the same command to resume.\n`,
+      };
+    }
+    const exitCode = ran !== null && ran.failed > 0 ? EXIT_TRIALS_FAILED : EXIT_OK;
+    return { exitCode, stdout, stderr: "" };
+  } finally {
+    lock?.release();
   }
-  const stdout = flags.has("--json")
-    ? `${JSON.stringify(planFacts(plan, ran), null, 2)}\n`
-    : planText(plan, ran);
-  if (options.stop?.aborted && ran !== null) {
-    return {
-      exitCode: EXIT_STOPPED,
-      stdout,
-      stderr: `molabel: stopped after storing ${ran.ran} trials. Run the same command to resume.
-`,
-    };
-  }
-  const exitCode = ran !== null && ran.failed > 0 ? EXIT_TRIALS_FAILED : EXIT_OK;
-  return { exitCode, stdout, stderr: "" };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions): Promise<CliResult> {
@@ -176,6 +185,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   } catch (error) {
     if (error instanceof LineError) {
       return { exitCode: EXIT_CONFIG, stdout: "", stderr: `molabel: ${error.message}\n` };
+    }
+    if (error instanceof LockedError) {
+      return { exitCode: EXIT_LOCKED, stdout: "", stderr: `molabel: ${error.message}\n` };
     }
     throw error;
   }
