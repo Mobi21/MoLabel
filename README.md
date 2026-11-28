@@ -4,7 +4,7 @@
 
 MoLabel tells you whether a change to your agent system made it better, and how sure that answer is.
 
-This repository was restarted from zero on 28 November 2026. It can run a project's cases and store the results, and it cannot yet grade or compare them. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
+This repository was restarted from zero on 28 November 2026. It can run a project's cases, grade the stored outputs with code checks, and print each variant's pass rate. It cannot yet say which variant is better. The build plan is in [docs/PLAN.md](docs/PLAN.md), and what is stored and how a run works is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run
 
@@ -15,7 +15,25 @@ molabel run              print the plan: what is stored and what is left to run
 molabel run --go         run what is left; the same command resumes after a stop
 molabel run --held-out   include held-out cases
 molabel run --json       the same facts as JSON
+molabel grade            answer the checks the stored trials are missing; runs no trial
+molabel report           pass rates per variant and check, and measurement means
+molabel report --held-out  include held-out cases
 ```
+
+A check is a table in `molabel.toml`:
+
+```toml
+[checks.correct]
+stage = "answer"
+type = "equals"   # or "contains", "json", "command"
+key = true        # compare with the case's key, or give a fixed value = "..."
+```
+
+A check that cannot run, because its command crashed or timed out or the stage is missing, gives "unknown", never "no". The report shows the pass rate with unknowns left out, and the rate if every unknown were a fail and if every unknown were a pass. A `command` check answers by writing `yes` or `no` to the file named by `MOLABEL_ANSWER_FILE` and exiting 0. Any other ending is "unknown": a nonzero exit, a crash, a timeout, or no answer written. So a check script that throws is never read as "no". Editing a check command's script does not regrade, because MoLabel sees only the command line; rename the check to regrade it.
+
+Claims go in `[claims.<name>]` tables with `text`, `measure` (a check name), `left` and `right` (variant names), and optionally `improve_by` and `regress_by`. If you edit them after a run has started, the report says so in its first line.
+
+The run command can report numbers, such as cost, in a stage named by `measurements = "<stage>"`, as a JSON object. The report shows the numbers from the stage named now. MoLabel also records each trial's time as `molabel.wall_s`.
 
 `fixtures/toy-agent` is a small example project.
 
@@ -40,4 +58,5 @@ npm run build
 node dist/bin.js --version
 npm run check:kill
 npm run check:resume
+npm run check:report
 ```

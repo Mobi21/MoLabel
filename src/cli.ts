@@ -1,9 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "./config.ts";
+import { type Config, loadConfig } from "./config.ts";
+import { type GradeSummary, grade } from "./grade.ts";
 import { LockedError, takeRunLock } from "./lock.ts";
 import { makePlan, type Plan } from "./plan.ts";
 import type { TrialRecord } from "./records.ts";
+import { makeReport, reportText } from "./report.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
 import { Store } from "./store.ts";
 import { LineError } from "./toml.ts";
@@ -38,14 +40,22 @@ export interface CliOptions {
 
 const USAGE = `Usage: molabel [--version] [--help]
        molabel run [--go] [--held-out] [--json]
+       molabel grade [--json]
+       molabel report [--held-out] [--json]
 
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
+  grade           answer the checks that stored trials are missing; runs no trial
+  report          pass rates per variant and check, and measurement means
   --held-out      include held-out cases
   --json          print the same facts as JSON
 `;
 
-const RUN_FLAGS = new Set(["--go", "--held-out", "--json"]);
+const FLAGS: Record<string, ReadonlySet<string>> = {
+  run: new Set(["--go", "--held-out", "--json"]),
+  grade: new Set(["--json"]),
+  report: new Set(["--held-out", "--json"]),
+};
 
 function packageVersion(): string {
   const manifest: unknown = JSON.parse(
@@ -66,16 +76,24 @@ function usageError(message: string): CliResult {
   return { exitCode: EXIT_USAGE, stdout: "", stderr: `molabel: ${message}\n${USAGE}` };
 }
 
-function storedTrials(project: string): TrialRecord[] {
+/** Opens the project's store for reading, or gives null when there is none yet. */
+function withStoredRecords<T>(project: string, use: (store: Store | null) => T): T {
   if (!existsSync(join(project, STORE_DIR, "store.db"))) {
-    return [];
+    return use(null);
   }
   const store = new Store(join(project, STORE_DIR));
   try {
-    return store.list("trial").map((entry) => entry.record);
+    return use(store);
   } finally {
     store.close();
   }
+}
+
+function storedTrials(project: string): TrialRecord[] {
+  return withStoredRecords(
+    project,
+    (store) => store?.list("trial").map((entry) => entry.record) ?? [],
+  );
 }
 
 function planFacts(plan: Plan, ran: RunSummary | null) {
@@ -97,7 +115,7 @@ function planText(plan: Plan, ran: RunSummary | null): string {
   const lines = [
     `Plan ${plan.key.slice(0, 12)}: ${plan.variants.length} variants (${names}), ${plan.cases.length} cases${heldOut}`,
     `Evaluation settings ${plan.evaluation.slice(0, 12)}`,
-    `Expected slots: ${plan.record.slots.length} (family, case, trial, stage)`,
+    `Expected slots: ${plan.record.slots.length} (family, case, trial, stage${plan.record.slots[0]?.check ? ", check" : ""})`,
     `Trials: ${trials.total} in all, ${trials.done} done, ${trials.toRun} to run, ${trials.toRetry} to retry, ${trials.exhausted} out of attempts`,
   ];
   const left = trials.toRun + trials.toRetry;
@@ -125,9 +143,9 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
   try {
     const plan = makePlan(config, storedTrials(project), { heldOut: flags.has("--held-out") });
     let ran: RunSummary | null = null;
-    if (flags.has("--go") && plan.tasks.length === 0) {
-      ran = { ran: 0, complete: 0, partial: 0, failed: 0 };
-    } else if (flags.has("--go")) {
+    // Even with nothing to run, the plan and the run record are saved: a config with a new
+    // check makes a new plan whose trials are all stored already.
+    if (flags.has("--go")) {
       const store = new Store(join(project, STORE_DIR));
       try {
         let stored = 0;
@@ -165,6 +183,63 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
   }
 }
 
+function gradeText(summary: GradeSummary, config: Config): string {
+  const lines = [
+    `Checks: ${config.checks.length === 0 ? "none configured" : config.checks.map((check) => check.name).join(", ")}`,
+    `Graded ${summary.graded} checks on trials: ${summary.yes} yes, ${summary.no} no, ${summary.unknown} unknown, in ${summary.verdicts} new verdicts. ${summary.alreadyStored} were graded already.`,
+  ];
+  if (config.measurements !== null) {
+    lines.push(
+      `Stored ${summary.measurements} measurements from the ${config.measurements} stage.`,
+    );
+  }
+  for (const problem of summary.problems) {
+    lines.push(`Not measured: ${problem}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
+  const project = options.cwd;
+  const config = loadConfig(project);
+  // The same lock as run --go, so grading never reads a trial that is half written by a run
+  // and two grades never answer the same check twice.
+  const lock = takeRunLock(join(project, STORE_DIR));
+  try {
+    const store = new Store(join(project, STORE_DIR));
+    let summary: GradeSummary;
+    try {
+      summary = await grade(config, project, store, options.stop);
+    } finally {
+      store.close();
+    }
+    const stdout = flags.has("--json")
+      ? `${JSON.stringify(summary, null, 2)}\n`
+      : gradeText(summary, config);
+    if (options.stop?.aborted) {
+      return {
+        exitCode: EXIT_STOPPED,
+        stdout,
+        stderr: "molabel: stopped. Run the same command to grade the rest.\n",
+      };
+    }
+    return { exitCode: EXIT_OK, stdout, stderr: "" };
+  } finally {
+    lock.release();
+  }
+}
+
+function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
+  const config = loadConfig(options.cwd);
+  const report = withStoredRecords(options.cwd, (store) =>
+    makeReport(config, store, { heldOut: flags.has("--held-out") }),
+  );
+  const stdout = flags.has("--json")
+    ? `${JSON.stringify(report, null, 2)}\n`
+    : reportText(report, config);
+  return { exitCode: EXIT_OK, stdout, stderr: "" };
+}
+
 export async function runCli(argv: readonly string[], options: CliOptions): Promise<CliResult> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-V") {
@@ -173,15 +248,23 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   if (first === undefined || first === "--help" || first === "-h") {
     return { exitCode: EXIT_OK, stdout: USAGE, stderr: "" };
   }
-  if (first !== "run") {
+  const allowed = Object.hasOwn(FLAGS, first) ? FLAGS[first] : undefined;
+  if (allowed === undefined) {
     return usageError(`unknown argument ${first}`);
   }
-  const unknown = rest.find((flag) => !RUN_FLAGS.has(flag));
+  const unknown = rest.find((flag) => !allowed.has(flag));
   if (unknown !== undefined) {
     return usageError(`unknown argument ${unknown}`);
   }
+  const flags = new Set(rest);
   try {
-    return await run(new Set(rest), options);
+    if (first === "grade") {
+      return await gradeCommand(flags, options);
+    }
+    if (first === "report") {
+      return reportCommand(flags, options);
+    }
+    return await run(flags, options);
   } catch (error) {
     if (error instanceof LineError) {
       return { exitCode: EXIT_CONFIG, stdout: "", stderr: `molabel: ${error.message}\n` };

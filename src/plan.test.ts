@@ -156,3 +156,54 @@ test("adding a case leaves the trials of the other cases done", async () => {
   assert.equal(plan.trials.toRun, after.variants.length);
   assert.ok(plan.tasks.every((task) => task.case.record.id === "added"));
 });
+
+const CHECK = ["[checks.correct]", 'stage = "answer"', 'type = "equals"', "key = true"].join("\n");
+
+function loadWith(extra: string): Promise<Config> {
+  return withProject(
+    {
+      "molabel.toml": `${configText({ run: ["node", "agent.mjs"], trials: 2, stages: ["answer", "notes"] })}\n${extra}`,
+      "cases.jsonl": CASES_TEXT,
+    },
+    loadConfig,
+  );
+}
+
+test("a config with no checks gives exactly the plan PR2 saved", async () => {
+  const config = await loadWith("");
+  // Pinned from the code before checks existed. A change here means a plan saved by an
+  // earlier run would no longer be found.
+  assert.equal(
+    makePlan(config, [], { heldOut: false }).key,
+    "f21de005921b4b7549967171184bbb9fa004ceeeb0827db9381d0497ee7d38d0",
+  );
+  assert.equal(
+    makePlan(config, [], { heldOut: true }).key,
+    "34d70122870272a65e989aaa8c09cf5410476a26b8cd6fa398b9cc3d09ddb965",
+  );
+});
+
+test("with checks, each slot carries its check, and the trials stay the same", async () => {
+  const before = await loadWith("");
+  const config = await loadWith(CHECK);
+  const [check] = config.checks;
+  assert.ok(check);
+  const plan = makePlan(config, [], { heldOut: false });
+  // One slot per case, repeat and check, on the check's stage. The notes stage has no check.
+  assert.deepEqual(
+    plan.record.slots.map((slot) => [slot.n, slot.stage, slot.check]),
+    [
+      [1, "answer", check.key],
+      [2, "answer", check.key],
+      [1, "answer", check.key],
+      [2, "answer", check.key],
+    ],
+  );
+  assert.deepEqual(plan.record.evaluation.checks, [check.key]);
+  const old = makePlan(before, [], { heldOut: false });
+  assert.notEqual(plan.key, old.key);
+  assert.equal(plan.evaluation, old.evaluation);
+  // A trial stored under the plan without checks counts for the plan with them.
+  const stored = trial(before, { variant: 0, case: 0, n: 1, attempt: 1, status: "complete" });
+  assert.equal(makePlan(config, [stored], { heldOut: false }).trials.done, 1);
+});

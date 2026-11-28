@@ -69,8 +69,18 @@ test("run --go runs the plan, and running it again finds nothing to do", async (
     });
     assert.equal(first.exitCode, EXIT_OK);
     assert.match(first.stdout, /Ran 4 trials: 4 complete, 0 partial, 0 failed/);
-    assert.equal(progress.length, 4);
-    assert.match(progress[0] ?? "", /^\[1\/4\] careful c1 trial 1 attempt 1: complete$/);
+    // Trials run at once, so they end in any order. Line i is numbered i, and each trial
+    // ends exactly once.
+    assert.deepEqual(
+      progress.map((line) => line.match(/^\[(\d+)\/4\] /)?.[1]),
+      ["1", "2", "3", "4"],
+    );
+    assert.deepEqual(progress.map((line) => line.replace(/^\[\d+\/4\] /, "")).sort(), [
+      "careful c1 trial 1 attempt 1: complete",
+      "careful c2 trial 1 attempt 1: complete",
+      "sloppy c1 trial 1 attempt 1: complete",
+      "sloppy c2 trial 1 attempt 1: complete",
+    ]);
     const again = await runCli(["run", "--go"], { cwd: directory });
     assert.match(again.stdout, /Trials: 4 in all, 4 done, 0 to run/);
     assert.match(again.stdout, /Nothing to run\./);

@@ -2,15 +2,17 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Config, PROJECT_PLACEHOLDER } from "./config.ts";
+import { type Config, OWN_MEASUREMENT, PROJECT_PLACEHOLDER } from "./config.ts";
 import type { Plan, Task } from "./plan.ts";
 import {
   canonicalJson,
   type Hash,
   hashText,
   keyOf,
+  type MeasurementRecord,
   type OutputRecord,
   RECORD_VERSION,
+  type RunRecord,
   type TrialRecord,
   type TrialStage,
   type TrialStatus,
@@ -23,9 +25,13 @@ const END_GRACE_MS = 2000;
 /** How long the Windows helper that ends a process tree may take before it is given up on. */
 const TREE_HELPER_DEADLINE_MS = 5_000;
 
+/** The wall-clock time of a trial's command, in seconds, recorded by molabel itself. */
+export const WALL_TIME = `${OWN_MEASUREMENT}wall_s`;
+
 export interface TrialResult {
   readonly trial: TrialRecord;
   readonly outputs: readonly { readonly record: OutputRecord; readonly content: Buffer }[];
+  readonly measurements: readonly MeasurementRecord[];
 }
 
 export interface RunSummary {
@@ -35,7 +41,7 @@ export interface RunSummary {
   readonly failed: number;
 }
 
-interface Ended {
+export interface Ended {
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
   readonly startError: Error | null;
@@ -44,22 +50,25 @@ interface Ended {
   readonly stderr: string;
 }
 
-/** The environment of the run command: ours, minus any MOLABEL_ variable it inherited. */
-function trialEnvironment(task: Task, input: string, output: string): NodeJS.ProcessEnv {
+/** Our environment, minus any MOLABEL_ variable it inherited, plus `extra`. */
+export function commandEnvironment(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (!name.toUpperCase().startsWith("MOLABEL_")) {
       env[name] = value;
     }
   }
-  return {
-    ...env,
+  return { ...env, ...extra };
+}
+
+function trialEnvironment(task: Task, input: string, output: string): NodeJS.ProcessEnv {
+  return commandEnvironment({
     MOLABEL_INPUT: input,
     MOLABEL_OUTPUT: output,
     MOLABEL_SETTINGS: canonicalJson(task.variant.record.settings),
     MOLABEL_CASE: task.case.record.id,
     MOLABEL_TRIAL: String(task.n),
-  };
+  });
 }
 
 /**
@@ -106,7 +115,11 @@ for ($round = 0; $round -lt 3; $round++) {
   });
 }
 
-function start(
+/**
+ * Starts a project command without a shell and with its input closed. At `timeoutMs`, or when
+ * `stop` is aborted, it ends the command and every process it started.
+ */
+export function runCommand(
   argv: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -170,7 +183,8 @@ function start(
   });
 }
 
-function failureReason(ended: Ended, command: string, timeoutMs: number): string | null {
+/** Why a command did not succeed, or null when it exited 0. */
+export function failureReason(ended: Ended, command: string, timeoutMs: number): string | null {
   if (ended.startError !== null) {
     return `could not start ${command}: ${ended.startError.message}`;
   }
@@ -205,13 +219,15 @@ export async function runTrial(
     writeFileSync(input, task.case.input);
     mkdirSync(output);
     const argv = config.run.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, project));
-    const ended = await start(
+    const startedAt = performance.now();
+    const ended = await runCommand(
       argv,
       folder,
       trialEnvironment(task, input, output),
       config.timeoutMs,
       stop,
     );
+    const seconds = (performance.now() - startedAt) / 1000;
     if (ended.cut === "stopped") {
       return null;
     }
@@ -267,14 +283,22 @@ export async function runTrial(
       evaluation,
       reason,
     };
-    return { trial, outputs: status === "failed" ? [] : outputs };
+    const wall: MeasurementRecord = {
+      v: RECORD_VERSION,
+      kind: "measurement",
+      trial: keyOf(trial),
+      name: WALL_TIME,
+      value: Math.round(seconds * 1000) / 1000,
+    };
+    return { trial, outputs: status === "failed" ? [] : outputs, measurements: [wall] };
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
 }
 
 /**
- * Saves the plan with its cases and variants, then runs every task with at most
+ * Saves the plan with its cases, variants and claims, and a run record that fixes the claims
+ * in force when the run started. Then runs every task with at most
  * `config.concurrency` at once. Each trial is committed by this process as soon as it ends,
  * before the next task starts in its place. When `stop` is aborted, the running commands are
  * ended, their trials are not stored, and no more tasks start.
@@ -299,7 +323,15 @@ export async function runPlan(
     records: [
       ...config.cases.map((entry) => entry.record),
       ...config.variants.map((variant) => variant.record),
+      ...config.claims.map((claim) => claim.record),
       plan.record,
+      {
+        v: RECORD_VERSION,
+        kind: "run",
+        plan: plan.key,
+        evaluation: plan.evaluation,
+        claimsFile: config.claimsFile,
+      } satisfies RunRecord,
     ],
   });
 
@@ -317,7 +349,11 @@ export async function runPlan(
       }
       store.commit({
         contents: result.outputs.map((output) => output.content),
-        records: [...result.outputs.map((output) => output.record), result.trial],
+        records: [
+          ...result.outputs.map((output) => output.record),
+          result.trial,
+          ...result.measurements,
+        ],
       });
       counts[result.trial.status] += 1;
       onStored(result.trial, task);

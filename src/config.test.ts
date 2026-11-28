@@ -151,3 +151,84 @@ test("held_out must name cases that exist", () => {
   });
   assert.equal(error.message, "molabel.toml:4: held_out names c9, which is not a case");
 });
+
+const CHECKS = [
+  "",
+  "[checks.correct]",
+  'stage = "answer"',
+  'type = "equals"',
+  "key = true",
+  "",
+  "[claims.careful-wins]",
+  'text = "Careful is right more often"',
+  'measure = "correct"',
+  'left = "careful"',
+  'right = "sloppy"',
+].join("\n");
+
+test("checks and claims load with their defaults", () => {
+  const config = inProject({ "molabel.toml": CONFIG + CHECKS, "cases.jsonl": CASES }, loadConfig);
+  assert.deepEqual(
+    config.checks.map((check) => [check.name, check.stage, check.test]),
+    [["correct", "answer", { type: "equals", key: true, value: null }]],
+  );
+  assert.deepEqual(config.evaluation.checks, [config.checks[0]?.key]);
+  const [claim] = config.claims;
+  assert.deepEqual(
+    [claim?.name, claim?.record.measure, claim?.record.improveBy, claim?.record.regressBy],
+    ["careful-wins", "correct", 0, 0],
+  );
+  assert.equal(claim?.record.claimsFile, config.claimsFile);
+});
+
+test("a bad check is refused at its line", () => {
+  const cases = { "cases.jsonl": CASES };
+  const refused = (from: string, to: string): string =>
+    refusal({ "molabel.toml": (CONFIG + CHECKS).replace(from, to), ...cases }).message;
+  assert.equal(
+    refused('stage = "answer"', 'stage = "notes"'),
+    "molabel.toml:12: checks.correct.stage must name a declared stage",
+  );
+  assert.equal(
+    refused('type = "equals"', 'type = "regex"'),
+    'molabel.toml:13: checks.correct.type must be "contains", "equals", "json" or "command"',
+  );
+  assert.equal(
+    refused("key = true", 'value = "2"\nkey = true'),
+    "molabel.toml:11: checks.correct needs exactly one of key = true or value",
+  );
+  assert.equal(
+    refused("key = true", 'fields = ["a"]'),
+    "molabel.toml:14: fields does not apply to a equals check",
+  );
+  assert.equal(
+    refused('type = "equals"', 'type = "command"'),
+    "molabel.toml:11: checks.correct needs a command",
+  );
+});
+
+test("a bad claim is refused at its line", () => {
+  const refused = (from: string, to: string): string =>
+    refusal({ "molabel.toml": (CONFIG + CHECKS).replace(from, to), "cases.jsonl": CASES }).message;
+  assert.equal(
+    refused('measure = "correct"', 'measure = "speed"'),
+    "molabel.toml:18: measure speed is not a check",
+  );
+  assert.equal(
+    refused('right = "sloppy"', 'right = "careful"'),
+    "molabel.toml:20: a claim compares two different variants",
+  );
+  assert.equal(
+    refused('right = "sloppy"', 'right = "sloppy"\nimprove_by = 2'),
+    "molabel.toml:21: improve_by must be a share from 0 to 1",
+  );
+});
+
+test("the claims hash ignores comments and table order, and follows the claims", () => {
+  const load = (text: string) =>
+    inProject({ "molabel.toml": text, "cases.jsonl": CASES }, loadConfig).claimsFile;
+  const hash = load(CONFIG + CHECKS);
+  assert.equal(load(`# notes\n${CONFIG}${CHECKS}`), hash);
+  assert.notEqual(load((CONFIG + CHECKS).replace("more often", "always")), hash);
+  assert.notEqual(load(CONFIG + CHECKS.replace(/\n\[claims[\s\S]*/, "")), hash);
+});

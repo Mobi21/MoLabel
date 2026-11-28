@@ -22,8 +22,10 @@
     "check:bin": "node scripts/check-bin.mjs",
     "check:kill": "node scripts/kill-test.mjs",
     "check:resume": "node scripts/resume-test.mjs",
+    "check:report": "node scripts/report-test.mjs",
     "perf:store": "node scripts/perf-store.mjs",
-    "perf:run": "node scripts/perf-run.mjs"
+    "perf:run": "node scripts/perf-run.mjs",
+    "perf:report": "node scripts/perf-report.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

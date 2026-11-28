@@ -45,8 +45,27 @@ export interface Plan {
   readonly tasks: readonly Task[];
 }
 
-function slotKey(variant: Hash, testCase: Hash, n: number): string {
+export function trialSlot(variant: Hash, testCase: Hash, n: number): string {
   return `${variant} ${testCase} ${n}`;
+}
+
+/**
+ * The latest attempt of each (variant, case, repeat) that is complete or partial, under the
+ * given evaluation hash. There is at most one: such an attempt is never retried. These are
+ * the trials that are graded and reported.
+ */
+export function finishedTrials<T extends { readonly record: TrialRecord }>(
+  stored: readonly T[],
+  evaluation: Hash,
+): Map<string, T> {
+  const found = new Map<string, T>();
+  for (const entry of stored) {
+    const trial = entry.record;
+    if (trial.evaluation === evaluation && trial.status !== "failed") {
+      found.set(trialSlot(trial.variant, trial.case, trial.n), entry);
+    }
+  }
+  return found;
 }
 
 /**
@@ -68,7 +87,7 @@ export function makePlan(
     if (trial.evaluation !== evaluation) {
       continue;
     }
-    const key = slotKey(trial.variant, trial.case, trial.n);
+    const key = trialSlot(trial.variant, trial.case, trial.n);
     const seen = attempts.get(key) ?? { latest: 0, finished: false };
     attempts.set(key, {
       latest: Math.max(seen.latest, trial.attempt),
@@ -83,11 +102,17 @@ export function makePlan(
   let exhausted = 0;
   for (const entry of cases) {
     for (let n = 1; n <= config.trials; n += 1) {
-      for (const stage of config.stages) {
-        slots.push({ family: entry.record.family, case: entry.key, n, stage, check: null });
+      const family = entry.record.family;
+      if (config.checks.length === 0) {
+        for (const stage of config.stages) {
+          slots.push({ family, case: entry.key, n, stage, check: null });
+        }
+      }
+      for (const check of config.checks) {
+        slots.push({ family, case: entry.key, n, stage: check.stage, check: check.key });
       }
       for (const variant of config.variants) {
-        const seen = attempts.get(slotKey(variant.key, entry.key, n));
+        const seen = attempts.get(trialSlot(variant.key, entry.key, n));
         if (seen === undefined) {
           tasks.push({ variant, case: entry, n, attempt: 1 });
         } else if (seen.finished) {
