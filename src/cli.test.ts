@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -200,5 +200,81 @@ if (first) {
         } catch {}
       }
     }
+  });
+});
+
+/** Makes a folder a git repository with everything in it committed. CI's git has no user. */
+function commitAll(directory: string): void {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-q");
+  git("config", "user.name", "molabel test");
+  git("config", "user.email", "test@molabel.invalid");
+  git("config", "commit.gpgsign", "false");
+  git("add", "-A");
+  git("commit", "-q", "-m", "start");
+}
+
+test("in a git repository, an edit to the project's files makes stored trials stale", async () => {
+  await withProject(project(), async (directory) => {
+    commitAll(directory);
+    assert.equal((await runCli(["run", "--go"], { cwd: directory })).exitCode, EXIT_OK);
+    const plan = async () =>
+      JSON.parse((await runCli(["run", "--json"], { cwd: directory })).stdout).trials;
+    assert.equal((await plan()).done, 4);
+    appendFileSync(join(directory, "agent.mjs"), "// an edit\n");
+    assert.deepEqual(await plan(), { total: 4, done: 0, toRun: 4, toRetry: 0, exhausted: 0 });
+    writeFileSync(join(directory, "agent.mjs"), AGENT);
+    assert.equal((await plan()).done, 4, "the same files find the same trials");
+    writeFileSync(join(directory, "notes.md"), "an untracked file");
+    assert.equal((await plan()).done, 0);
+  });
+});
+
+test("trials run while the working tree changed are discarded, and never reused", async () => {
+  // While the ignored file touch-on exists, every trial writes an untracked file into the
+  // project, which changes the working tree under the run.
+  const agent = `
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+if (existsSync(join(process.argv[2], "touch-on"))) {
+  writeFileSync(join(process.argv[2], "touched.txt"), "t");
+}
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "ok");
+`;
+  const files = {
+    "molabel.toml": configText({ run: [process.execPath, "{project}/agent.mjs", "{project}"] }),
+    "cases.jsonl": CASES_TEXT,
+    "agent.mjs": agent,
+    ".gitignore": "touch-on\n",
+  };
+  await withProject(files, async (directory) => {
+    commitAll(directory);
+    writeFileSync(join(directory, "touch-on"), "");
+    const changed = await runCli(["run", "--go"], { cwd: directory });
+    assert.equal(changed.exitCode, EXIT_TRIALS_FAILED);
+    assert.match(
+      changed.stdout,
+      /The working tree changed while its trials ran \(tree \w{12} before, \w{12} after\), so the 4 trials it stored in this run are discarded/,
+    );
+    assert.match(changed.stderr, /trials it stored in this run are discarded/);
+    // Back to the tree the discarded trials ran under: they still do not count.
+    rmSync(join(directory, "touch-on"));
+    rmSync(join(directory, "touched.txt"));
+    const progress: string[] = [];
+    const again = await runCli(["run", "--go", "--json"], {
+      cwd: directory,
+      progress: (line) => progress.push(line),
+    });
+    assert.equal(again.exitCode, EXIT_OK, again.stderr);
+    const facts = JSON.parse(again.stdout);
+    assert.deepEqual(facts.trials, { total: 4, done: 0, toRun: 4, toRetry: 0, exhausted: 0 });
+    assert.equal(facts.ran.ran, 4);
+    assert.ok(
+      progress.every((line) => line.endsWith("attempt 2: complete")),
+      progress.join("\n"),
+    );
+    const done = JSON.parse((await runCli(["run", "--json"], { cwd: directory })).stdout);
+    assert.equal(done.trials.done, 4);
   });
 });

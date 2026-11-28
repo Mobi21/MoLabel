@@ -1,17 +1,48 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { type Config, loadConfig } from "./config.ts";
+import { join, relative } from "node:path";
+import {
+  type Claim,
+  CONFIG_FILE,
+  type Config,
+  loadConfig,
+  onTree,
+  STORE_FOLDER,
+  type Variant,
+} from "./config.ts";
 import { type GradeSummary, grade } from "./grade.ts";
 import { LockedError, type RunLock, takeRunLock } from "./lock.ts";
-import { makePlan, type Plan } from "./plan.ts";
-import type { TrialRecord } from "./records.ts";
-import { makeReport, reportText } from "./report.ts";
+import { discardedTrials, makePlan, type Plan } from "./plan.ts";
+import {
+  type DiscardRecord,
+  type Hash,
+  hashJson,
+  type Json,
+  keyOf,
+  RECORD_VERSION,
+  type TrialRecord,
+  type VariantRecord,
+} from "./records.ts";
+import { makeReport, type Report, reportText } from "./report.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
 import { Store } from "./store.ts";
-import { LineError } from "./toml.ts";
+import { LineError, parseToml } from "./toml.ts";
+import {
+  findRepo,
+  GitError,
+  prepareWorktree,
+  type Repo,
+  removeWorktrees,
+  resolveRef,
+  SetupError,
+  type Worktree,
+  workingTreeHash,
+} from "./variants.ts";
 
 export const EXIT_OK = 0;
-/** Some trials failed. Running the same command again retries them. */
+/**
+ * Some trials failed, or were discarded because the working tree changed while they ran, or
+ * a worktree could not be set up. Running the same command again runs them.
+ */
 export const EXIT_TRIALS_FAILED = 1;
 export const EXIT_USAGE = 64;
 export const EXIT_CONFIG = 78;
@@ -20,13 +51,13 @@ export const EXIT_LOCKED = 75;
 /** Stopped by Ctrl+C. Running the same command again resumes. */
 export const EXIT_STOPPED = 130;
 /**
- * `report` found a claim whose final result is "worse", not weak. Interim, weak and "cannot
- * tell" results never give it.
+ * `report` found a claim whose final result is "worse", not weak, or `compare` found the
+ * working tree worse on a check. Interim, weak and "cannot tell" results never give it.
  */
 export const EXIT_REGRESSION = 3;
 
 /** The store's folder inside the project. */
-export const STORE_DIR = ".molabel";
+export const STORE_DIR = STORE_FOLDER;
 
 export interface CliResult {
   readonly exitCode: number;
@@ -52,12 +83,18 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel run [--go] [--held-out] [--json]
        molabel grade [--json]
        molabel report [--held-out] [--json]
+       molabel compare <ref> [--variant <name>] [--held-out] [--json]
+       molabel clean
 
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
   grade           answer the checks that stored trials are missing; runs no trial
   report          each claim's decision, pass rates per variant and check, and
                   measurement means; exits 3 when a claim's final result is worse
+  compare <ref>   run the cases on the working tree and on a git ref, grade both, and
+                  decide each check; exits 3 when the working tree is worse
+  --variant       run both sides of compare with that variant's settings
+  clean           remove the git worktrees compare keeps under .molabel/worktrees
   --held-out      include held-out cases
   --json          print the same facts as JSON
 `;
@@ -66,6 +103,8 @@ const FLAGS: Record<string, ReadonlySet<string>> = {
   run: new Set(["--go", "--held-out", "--json"]),
   grade: new Set(["--json"]),
   report: new Set(["--held-out", "--json"]),
+  compare: new Set(["--held-out", "--json"]),
+  clean: new Set(),
 };
 
 function packageVersion(): string {
@@ -100,11 +139,78 @@ function withStoredRecords<T>(project: string, use: (store: Store | null) => T):
   }
 }
 
-function storedTrials(project: string): TrialRecord[] {
-  return withStoredRecords(
-    project,
-    (store) => store?.list("trial").map((entry) => entry.record) ?? [],
-  );
+function storedTrials(project: string): { trials: TrialRecord[]; discarded: Set<Hash> } {
+  return withStoredRecords(project, (store) => ({
+    trials: store?.list("trial").map((entry) => entry.record) ?? [],
+    discarded: discardedTrials(store),
+  }));
+}
+
+/** The config, its git checkout, and the working tree's hash, or null outside git. */
+interface Project {
+  readonly config: Config;
+  readonly repo: Repo | null;
+  readonly tree: Hash | null;
+}
+
+/**
+ * Reads the config and places its variants on the working tree's hash, so the trials stored
+ * before an edit to the project's files stop counting.
+ */
+function loadProject(project: string): Project {
+  const config = loadConfig(project);
+  if (config.variants.length === 0) {
+    throw new LineError(
+      CONFIG_FILE,
+      null,
+      "no [variants.<name>] table. Declare one, or compare against a git ref with molabel compare <ref>",
+    );
+  }
+  const repo = findRepo(project);
+  const tree = repo === null ? null : workingTreeHash(project, repo, config.inputs);
+  return { config: onTree(config, tree), repo, tree };
+}
+
+/**
+ * Hashes the working tree again after its trials ran. When it differs from `before`, each
+ * trial in `trials` is set aside with a discard record, since some may have run on the old
+ * files and some on the new, and the line that says so is returned. The discards stay
+ * stored whatever tree a later run finds, so a tree changed and changed back reruns them.
+ */
+function discardIfChanged(
+  store: Store,
+  project: string,
+  repo: Repo,
+  inputs: readonly string[],
+  before: Hash,
+  trials: readonly TrialRecord[],
+): string | null {
+  const after = workingTreeHash(project, repo, inputs);
+  if (after === before) {
+    return null;
+  }
+  const trees = `tree ${before.slice(0, 12)} before, ${after.slice(0, 12)} after`;
+  store.commit({
+    records: trials.map(
+      (trial): DiscardRecord => ({
+        v: RECORD_VERSION,
+        kind: "discard",
+        trial: keyOf(trial),
+        reason: `the working tree changed while it ran: ${trees}`,
+      }),
+    ),
+  });
+  return `The working tree changed while its trials ran (${trees}), so the ${trials.length} trials it stored in this run are discarded and will run again. Run the same command once the files stop changing.`;
+}
+
+function progressLine(
+  stored: number,
+  plan: Plan,
+  trial: TrialRecord,
+  variant: string,
+  caseId: string,
+): string {
+  return `[${stored}/${plan.tasks.length}] ${variant} ${caseId} trial ${trial.n} attempt ${trial.attempt}: ${trial.status}${trial.reason === null ? "" : ` (${trial.reason})`}`;
 }
 
 function planFacts(plan: Plan, ran: RunSummary | null) {
@@ -119,6 +225,11 @@ function planFacts(plan: Plan, ran: RunSummary | null) {
   };
 }
 
+function trialCountsText(plan: Plan): string {
+  const { trials } = plan;
+  return `Trials: ${trials.total} in all, ${trials.done} done, ${trials.toRun} to run, ${trials.toRetry} to retry, ${trials.exhausted} out of attempts`;
+}
+
 function planText(plan: Plan, ran: RunSummary | null): string {
   const { trials } = plan;
   const names = plan.variants.map((variant) => variant.name).join(", ");
@@ -127,7 +238,7 @@ function planText(plan: Plan, ran: RunSummary | null): string {
     `Plan ${plan.key.slice(0, 12)}: ${plan.variants.length} variants (${names}), ${plan.cases.length} cases${heldOut}`,
     `Evaluation settings ${plan.evaluation.slice(0, 12)}`,
     `Expected slots: ${plan.record.slots.length} (family, case, trial, stage${plan.record.slots[0]?.check ? ", check" : ""})`,
-    `Trials: ${trials.total} in all, ${trials.done} done, ${trials.toRun} to run, ${trials.toRetry} to retry, ${trials.exhausted} out of attempts`,
+    trialCountsText(plan),
   ];
   const left = trials.toRun + trials.toRetry;
   if (ran !== null && ran.ran > 0) {
@@ -147,45 +258,60 @@ function planText(plan: Plan, ran: RunSummary | null): string {
 
 async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
   const project = options.cwd;
-  const config = loadConfig(project);
-  // Held from before the stored trials are read until the last trial is committed, so two
-  // runs never plan and run the same trial.
+  // Held from before the working tree is hashed and the stored trials are read until the
+  // last trial is committed, so two runs never plan and run the same trial.
   const lock = flags.has("--go") ? takeRunLock(join(project, STORE_DIR)) : null;
   try {
-    const plan = makePlan(config, storedTrials(project), { heldOut: flags.has("--held-out") });
+    const { config, repo, tree } = loadProject(project);
+    const stored = storedTrials(project);
+    const plan = makePlan(config, stored.trials, {
+      heldOut: flags.has("--held-out"),
+      discarded: stored.discarded,
+    });
     let ran: RunSummary | null = null;
+    let changed: string | null = null;
     // Even with nothing to run, the plan and the run record are saved: a config with a new
     // check makes a new plan whose trials are all stored already.
     if (flags.has("--go")) {
       const store = new Store(join(project, STORE_DIR));
       try {
-        let stored = 0;
+        const trials: TrialRecord[] = [];
         ran = await runPlan(
           plan,
           config,
-          project,
+          () => ({ project, failureNote: null }),
           store,
           (trial, task) => {
-            stored += 1;
+            trials.push(trial);
             options.progress?.(
-              `[${stored}/${plan.tasks.length}] ${task.variant.name} ${task.case.record.id} trial ${task.n} attempt ${task.attempt}: ${trial.status}${trial.reason === null ? "" : ` (${trial.reason})`}`,
+              progressLine(trials.length, plan, trial, task.variant.name, task.case.record.id),
             );
           },
           options.stop,
         );
+        if (repo !== null && tree !== null && trials.length > 0) {
+          changed = discardIfChanged(store, project, repo, config.inputs, tree, trials);
+        }
       } finally {
         store.close();
       }
     }
+    const untracked =
+      repo === null
+        ? "Not in a git repository, so edits to the project's files do not make stored trials stale.\n"
+        : "";
     const stdout = flags.has("--json")
-      ? `${JSON.stringify(planFacts(plan, ran), null, 2)}\n`
-      : planText(plan, ran);
+      ? `${JSON.stringify({ ...planFacts(plan, ran), tree, discarded: changed !== null }, null, 2)}\n`
+      : `${planText(plan, ran)}${untracked}${changed === null ? "" : `${changed}\n`}`;
     if (options.stop?.aborted && ran !== null) {
       return {
         exitCode: EXIT_STOPPED,
         stdout,
         stderr: `molabel: stopped after storing ${ran.ran} trials. Run the same command to resume.\n`,
       };
+    }
+    if (changed !== null) {
+      return { exitCode: EXIT_TRIALS_FAILED, stdout, stderr: `molabel: ${changed}\n` };
     }
     const exitCode = ran !== null && ran.failed > 0 ? EXIT_TRIALS_FAILED : EXIT_OK;
     return { exitCode, stdout, stderr: "" };
@@ -212,11 +338,11 @@ function gradeText(summary: GradeSummary, config: Config): string {
 
 async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
   const project = options.cwd;
-  const config = loadConfig(project);
   // The same lock as run --go, so grading never reads a trial that is half written by a run
   // and two grades never answer the same check twice.
   const lock = takeRunLock(join(project, STORE_DIR));
   try {
+    const { config } = loadProject(project);
     const store = new Store(join(project, STORE_DIR));
     let summary: GradeSummary;
     try {
@@ -240,6 +366,16 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
   }
 }
 
+/** Whether a claim's final result is "worse" and not weak. */
+function regressed(report: Report): boolean {
+  return report.claims.list.some(
+    (claim) =>
+      claim.decision.state === "decided" &&
+      claim.decision.result === "worse" &&
+      !claim.decision.weak,
+  );
+}
+
 /**
  * Prints the report. A look reached for the first time is stored, so later reports can count
  * the final results of each comparison. A report with nothing new to store only reads and
@@ -249,7 +385,7 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
  * printed from what it read and says its final results are not recorded yet.
  */
 function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
-  const config = loadConfig(options.cwd);
+  const { config } = loadProject(options.cwd);
   const heldOut = { heldOut: flags.has("--held-out") };
   let unrecorded: string | undefined;
   const report = withStoredRecords(options.cwd, (store) => {
@@ -278,13 +414,297 @@ function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResu
   const stdout = flags.has("--json")
     ? `${JSON.stringify({ ...shown, unrecorded: toRecord.length }, null, 2)}\n`
     : reportText(report, config, { unrecorded });
-  const regression = report.claims.list.some(
-    (claim) =>
-      claim.decision.state === "decided" &&
-      claim.decision.result === "worse" &&
-      !claim.decision.weak,
-  );
-  return { exitCode: regression ? EXIT_REGRESSION : EXIT_OK, stdout, stderr: "" };
+  return { exitCode: regressed(report) ? EXIT_REGRESSION : EXIT_OK, stdout, stderr: "" };
+}
+
+/** The name `compare` gives the working tree's side. A git ref cannot hold a space. */
+export const WORKING_TREE = "working tree";
+
+function variantOn(name: string, settings: Json, tree: Hash): Variant {
+  const record: VariantRecord = { v: RECORD_VERSION, kind: "variant", name, settings, tree };
+  return { name, record, key: keyOf(record) };
+}
+
+/** One claim per check: the working tree against the ref, with no thresholds. */
+function compareClaims(config: Config, ref: string): { claims: Claim[]; hash: Hash } {
+  const read = config.checks.map((check) => ({
+    name: check.name,
+    text: `The working tree against ${ref} on ${check.name}`,
+    measure: check.name,
+    left: WORKING_TREE,
+    right: ref,
+    improveBy: 0,
+    regressBy: 0,
+  }));
+  const hash = hashJson(read);
+  return {
+    hash,
+    claims: read.map(({ name, ...claim }) => ({
+      name,
+      record: { v: RECORD_VERSION, kind: "claim", ...claim, claimsFile: hash },
+    })),
+  };
+}
+
+/**
+ * Compare runs both sides with the working tree's run command, stages, cases and checks, so
+ * they share one evaluation hash and the decision is never refused for unlike runs. This
+ * says so when the ref's own molabel.toml would have run it differently, or it has none.
+ */
+function refConfigNote(worktree: Worktree, config: Config, ref: string): string | null {
+  const own = "both sides run with the working tree's run command, stages, cases and checks";
+  let text: string;
+  try {
+    text = readFileSync(join(worktree.project, CONFIG_FILE), "utf8");
+  } catch {
+    return `${ref} has no ${CONFIG_FILE}; ${own}.`;
+  }
+  try {
+    const { root } = parseToml(text, CONFIG_FILE);
+    const ours: [string, readonly string[]][] = [
+      ["run", config.run],
+      ["stages", config.stages],
+    ];
+    const differences = ours
+      .filter(([key, value]) => JSON.stringify(root[key]) !== JSON.stringify(value))
+      .map(([key]) => `${key} ${JSON.stringify(root[key] ?? null)}`);
+    return differences.length === 0
+      ? null
+      : `${ref}'s ${CONFIG_FILE} has ${differences.join(" and ")}; ${own}. If the code at ${ref} needs its own command, its trials fail and say why.`;
+  } catch (error) {
+    return `${ref}'s ${CONFIG_FILE} cannot be read (${(error as Error).message}); ${own}.`;
+  }
+}
+
+function dependencyText(worktree: Worktree): string {
+  const deps = worktree.dependencies;
+  const how =
+    deps.how === "linked"
+      ? `${deps.folders.join(", ")} linked from the main checkout`
+      : deps.how === "none"
+        ? "nothing installed, as molabel.toml sets neither setup nor link"
+        : deps.how;
+  return worktree.linkProblem === null ? how : `${how}; not linked, as ${worktree.linkProblem}`;
+}
+
+/**
+ * `molabel compare <ref>`. The working tree runs in place and the ref runs in a worktree kept
+ * under `.molabel/worktrees/`. Both run the working tree's cases and checks. The missing
+ * trials run, both sides are graded, and each check is decided as the working tree against
+ * the ref, by the same rule as `report`. It holds the run lock throughout.
+ */
+async function compareCommand(
+  ref: string,
+  variantName: string | null,
+  flags: ReadonlySet<string>,
+  options: CliOptions,
+): Promise<CliResult> {
+  const project = options.cwd;
+  const loaded = loadConfig(project);
+  const repo = findRepo(project);
+  if (repo === null) {
+    return usageError(
+      `compare needs a git repository; ${project} is not in one, or git cannot start`,
+    );
+  }
+  let settings: Json = {};
+  if (variantName !== null) {
+    const named = loaded.variants.find((variant) => variant.name === variantName);
+    if (named === undefined) {
+      return usageError(`--variant ${variantName} names no [variants.<name>] table`);
+    }
+    settings = named.record.settings;
+  }
+  const lock = takeRunLock(join(project, STORE_DIR));
+  try {
+    const target = resolveRef(repo, ref);
+    const before = workingTreeHash(project, repo, loaded.inputs);
+    const working = variantOn(WORKING_TREE, settings, before);
+    const other = variantOn(ref, settings, target.tree);
+    const lines = [
+      `Comparing the working tree (tree ${before.slice(0, 12)}) with ${ref} (commit ${target.commit.slice(0, 12)}, tree ${target.tree.slice(0, 12)}).`,
+    ];
+    if (working.key === other.key) {
+      lines.push(`The working tree has the same files as ${ref}, so there is nothing to compare.`);
+      return { exitCode: EXIT_OK, stdout: `${lines.join("\n")}\n`, stderr: "" };
+    }
+    const worktree = await prepareWorktree({
+      repo,
+      project,
+      ref,
+      commit: target.commit,
+      setup: loaded.setup,
+      link: loaded.link,
+      stop: options.stop,
+    });
+    lines.push(
+      `Worktree for ${ref}: ${relative(project, worktree.folder)}, ${worktree.made ? "made now" : "reused"}; ${dependencyText(worktree)}.`,
+    );
+    const note = refConfigNote(worktree, loaded, ref);
+    if (note !== null) {
+      lines.push(note);
+    }
+    const claims = compareClaims(loaded, ref);
+    const config: Config = {
+      ...loaded,
+      variants: [working, other],
+      claims: claims.claims,
+      claimsFile: claims.hash,
+    };
+    const failureNote =
+      worktree.dependencies.how === "none"
+        ? `it ran in a fresh git worktree of ${ref}, where nothing is installed; molabel.toml sets neither setup nor link`
+        : null;
+    const heldOut = flags.has("--held-out");
+    const json = flags.has("--json");
+    const store = new Store(join(project, STORE_DIR));
+    try {
+      const plan = makePlan(
+        config,
+        store.list("trial").map((entry) => entry.record),
+        { heldOut, discarded: discardedTrials(store) },
+      );
+      lines.push(trialCountsText(plan));
+      const workingTrials: TrialRecord[] = [];
+      let stored = 0;
+      const ran = await runPlan(
+        plan,
+        config,
+        (variant) =>
+          variant.key === other.key
+            ? { project: worktree.project, failureNote }
+            : { project, failureNote: null },
+        store,
+        (trial, task) => {
+          stored += 1;
+          if (task.variant.key === working.key) {
+            workingTrials.push(trial);
+          }
+          options.progress?.(
+            progressLine(stored, plan, trial, task.variant.name, task.case.record.id),
+          );
+        },
+        options.stop,
+      );
+      lines.push(
+        `Ran ${ran.ran} trials (${WORKING_TREE} ${workingTrials.length}, ${ref} ${ran.ran - workingTrials.length}): ${ran.complete} complete, ${ran.partial} partial, ${ran.failed} failed`,
+      );
+      const changed =
+        workingTrials.length === 0
+          ? null
+          : discardIfChanged(store, project, repo, loaded.inputs, before, workingTrials);
+      const facts = {
+        ref,
+        commit: target.commit,
+        trees: { working: before, ref: target.tree },
+        worktree: {
+          folder: worktree.folder,
+          made: worktree.made,
+          dependencies: worktree.dependencies,
+          linkProblem: worktree.linkProblem,
+        },
+        note,
+        plan: planFacts(plan, ran),
+        ran: { working: workingTrials.length, ref: ran.ran - workingTrials.length },
+        discarded: changed === null ? 0 : workingTrials.length,
+      };
+      const early = (exitCode: number, stderr: string): CliResult => ({
+        exitCode,
+        stdout: json ? `${JSON.stringify(facts, null, 2)}\n` : `${lines.join("\n")}\n`,
+        stderr,
+      });
+      if (options.stop?.aborted) {
+        return early(
+          EXIT_STOPPED,
+          `molabel: stopped after storing ${ran.ran} trials. Run the same command to resume.\n`,
+        );
+      }
+      if (changed !== null) {
+        lines.push(changed);
+        return early(EXIT_TRIALS_FAILED, `molabel: ${changed}\n`);
+      }
+      const graded = await grade(config, project, store, options.stop);
+      lines.push(...gradeText(graded, config).trimEnd().split("\n"));
+      if (options.stop?.aborted) {
+        return early(EXIT_STOPPED, "molabel: stopped while grading. Run the same command again.\n");
+      }
+      // The run lock is held already, so the looks this report reaches are stored at once.
+      let report = makeReport(config, store, { heldOut });
+      if (report.toRecord.length > 0) {
+        store.commit({ records: report.toRecord });
+        report = makeReport(config, store, { heldOut });
+      }
+      // Compare makes its own claims, so "claims changed since the run started" means nothing.
+      report = { ...report, claims: { ...report.claims, changed: false } };
+      const { toRecord, ...shown } = report;
+      const exitCode = regressed(report)
+        ? EXIT_REGRESSION
+        : ran.failed > 0
+          ? EXIT_TRIALS_FAILED
+          : EXIT_OK;
+      const stdout = json
+        ? `${JSON.stringify({ ...facts, grade: graded, report: shown }, null, 2)}\n`
+        : `${lines.join("\n")}\n\n${reportText(report, config)}`;
+      return { exitCode, stdout, stderr: "" };
+    } finally {
+      store.close();
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+/** `molabel clean`: removes the worktrees compare keeps. The store is not touched. */
+function cleanCommand(options: CliOptions): CliResult {
+  const project = options.cwd;
+  const repo = findRepo(project);
+  if (repo === null) {
+    return {
+      exitCode: EXIT_OK,
+      stdout: "Not in a git repository, so there are no worktrees to remove.\n",
+      stderr: "",
+    };
+  }
+  const config = loadConfig(project);
+  const lock = takeRunLock(join(project, STORE_DIR));
+  try {
+    const removed = removeWorktrees(project, repo, config.link);
+    const where = relative(project, join(project, STORE_DIR));
+    const stdout =
+      removed.length === 0
+        ? "No worktrees to remove.\n"
+        : `Removed ${removed.length} worktrees from ${where}: ${removed.join(", ")}. The store is unchanged.\n`;
+    return { exitCode: EXIT_OK, stdout, stderr: "" };
+  } finally {
+    lock.release();
+  }
+}
+
+/** Splits `compare` arguments into the ref, the variant `--variant` names, and the flags. */
+function compareArguments(
+  rest: readonly string[],
+): { ref: string; variant: string | null; flags: Set<string> } | string {
+  let ref: string | null = null;
+  let variant: string | null = null;
+  const flags = new Set<string>();
+  for (let index = 0; index < rest.length; index += 1) {
+    const argument = rest[index] as string;
+    if (argument === "--variant") {
+      const name = rest[index + 1];
+      if (name === undefined) {
+        return "--variant needs a variant name";
+      }
+      variant = name;
+      index += 1;
+    } else if (FLAGS.compare?.has(argument)) {
+      flags.add(argument);
+    } else if (argument.startsWith("-") || ref !== null) {
+      return `unknown argument ${argument}`;
+    } else {
+      ref = argument;
+    }
+  }
+  return ref === null ? "compare needs a git ref, such as main or HEAD~1" : { ref, variant, flags };
 }
 
 export async function runCli(argv: readonly string[], options: CliOptions): Promise<CliResult> {
@@ -299,12 +719,22 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   if (allowed === undefined) {
     return usageError(`unknown argument ${first}`);
   }
-  const unknown = rest.find((flag) => !allowed.has(flag));
+  const compare = first === "compare" ? compareArguments(rest) : null;
+  if (typeof compare === "string") {
+    return usageError(compare);
+  }
+  const unknown = compare === null ? rest.find((flag) => !allowed.has(flag)) : undefined;
   if (unknown !== undefined) {
     return usageError(`unknown argument ${unknown}`);
   }
   const flags = new Set(rest);
   try {
+    if (compare !== null) {
+      return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "clean") {
+      return cleanCommand(options);
+    }
     if (first === "grade") {
       return await gradeCommand(flags, options);
     }
@@ -318,6 +748,12 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
     }
     if (error instanceof LockedError) {
       return { exitCode: EXIT_LOCKED, stdout: "", stderr: `molabel: ${error.message}\n` };
+    }
+    if (error instanceof GitError) {
+      return { exitCode: EXIT_USAGE, stdout: "", stderr: `molabel: ${error.message}\n` };
+    }
+    if (error instanceof SetupError) {
+      return { exitCode: EXIT_TRIALS_FAILED, stdout: "", stderr: `molabel: ${error.message}\n` };
     }
     throw error;
   }

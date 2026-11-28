@@ -232,3 +232,35 @@ test("the claims hash ignores comments and table order, and follows the claims",
   assert.notEqual(load((CONFIG + CHECKS).replace("more often", "always")), hash);
   assert.notEqual(load(CONFIG + CHECKS.replace(/\n\[claims[\s\S]*/, "")), hash);
 });
+
+test("inputs, setup and link are read, and variants may be left out", () => {
+  const text = [
+    'run = ["node", "{project}/agent.mjs"]',
+    'cases = "cases.jsonl"',
+    'stages = ["answer"]',
+    'inputs = [".env", "data/local"]',
+    'setup = ["node", "{project}/install.mjs"]',
+    'link = ["node_modules", ".venv"]',
+  ].join("\n");
+  const config = inProject({ "molabel.toml": text, "cases.jsonl": CASES }, loadConfig);
+  assert.deepEqual(config.inputs, [".env", "data/local"]);
+  assert.deepEqual(config.setup, ["node", "{project}/install.mjs"]);
+  assert.deepEqual(config.link, ["node_modules", ".venv"]);
+  assert.deepEqual(config.variants, []);
+  const plain = inProject({ "molabel.toml": CONFIG, "cases.jsonl": CASES }, loadConfig);
+  assert.deepEqual([plain.inputs, plain.setup, plain.link], [[], null, []]);
+});
+
+test("a path outside the project, or in the store folder, is refused", () => {
+  for (const [line, detail] of [
+    ['link = ["../node_modules"]', "each must be a path inside the project folder"],
+    ['inputs = ["/etc/passwd"]', "each must be a path inside the project folder"],
+    ['inputs = ["C:/secret"]', "each must be a path inside the project folder"],
+    ['inputs = [".molabel/store.db"]', ".molabel is molabel's own folder"],
+    ["setup = []", "setup must name a command"],
+  ] as const) {
+    const error = refusal({ "molabel.toml": `${line}\n${CONFIG}`, "cases.jsonl": CASES });
+    assert.equal(error.line, 1, line);
+    assert.ok(error.message.includes(detail), `${line}: ${error.message}`);
+  }
+});

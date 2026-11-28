@@ -33,7 +33,12 @@ async function runAgent(
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        await runPlan(makePlan(config, [], { heldOut: false }), config, directory, store);
+        await runPlan(
+          makePlan(config, [], { heldOut: false, discarded: new Set() }),
+          config,
+          () => ({ project: directory, failureNote: null }),
+          store,
+        );
         const trials = store.list("trial").map((entry) => entry.record);
         const answers = store
           .list("output")
@@ -149,7 +154,12 @@ test("a command that cannot start is stored as failed", async () => {
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        await runPlan(makePlan(config, [], { heldOut: false }), config, directory, store);
+        await runPlan(
+          makePlan(config, [], { heldOut: false, discarded: new Set() }),
+          config,
+          () => ({ project: directory, failureNote: null }),
+          store,
+        );
         return { trials: store.list("trial").map((entry) => entry.record) };
       } finally {
         store.close();
@@ -178,14 +188,14 @@ ${WRITE_ANSWER}`;
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        const first = makePlan(config, [], { heldOut: false });
-        await runPlan(first, config, directory, store);
+        const first = makePlan(config, [], { heldOut: false, discarded: new Set() });
+        await runPlan(first, config, () => ({ project: directory, failureNote: null }), store);
         writeFileSync(join(directory, "fixed"), "");
         const stored = store.list("trial").map((entry) => entry.record);
-        const second = makePlan(config, stored, { heldOut: false });
+        const second = makePlan(config, stored, { heldOut: false, discarded: new Set() });
         assert.deepEqual(second.trials, { total: 4, done: 0, toRun: 0, toRetry: 4, exhausted: 0 });
         assert.equal(second.key, first.key);
-        await runPlan(second, config, directory, store);
+        await runPlan(second, config, () => ({ project: directory, failureNote: null }), store);
         assert.equal(store.list("plan").length, 1);
         return { trials: store.list("trial").map((entry) => entry.record) };
       } finally {
@@ -230,7 +240,12 @@ writeFileSync(join(process.argv[2], process.env.MOLABEL_CASE + "-" + process.env
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        await runPlan(makePlan(config, [], { heldOut: false }), config, directory, store);
+        await runPlan(
+          makePlan(config, [], { heldOut: false, discarded: new Set() }),
+          config,
+          () => ({ project: directory, failureNote: null }),
+          store,
+        );
       } finally {
         store.close();
       }
@@ -273,14 +288,20 @@ writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "x");
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        const plan = makePlan(config, [], { heldOut: false });
+        const plan = makePlan(config, [], { heldOut: false, discarded: new Set() });
         let stored = 0;
-        const run = runPlan(plan, config, directory, store, () => {
-          stored += 1;
-          if (stored === 1) {
-            throw new Error("the progress callback broke");
-          }
-        });
+        const run = runPlan(
+          plan,
+          config,
+          () => ({ project: directory, failureNote: null }),
+          store,
+          () => {
+            stored += 1;
+            if (stored === 1) {
+              throw new Error("the progress callback broke");
+            }
+          },
+        );
         await assert.rejects(run, /the progress callback broke/);
         const atRejection = store.count("trial");
         // The sibling worker finished the trial it was on, and nothing was started after.

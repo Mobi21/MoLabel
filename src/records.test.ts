@@ -16,7 +16,8 @@ const PINNED: Record<string, string> = {
   claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
   plan: "8dbb49048b874d0843ae67b1334d231fa96feda275b9f3f4d7da6ef30ac4789b",
   run: "ad07c75d25ac9ab4f7abea0345a1c00dc6d3fb7c2e448fab58952ed7d67c7f1a",
-  decision: "ea44116fffd5eacc288a1503cc2ce18009742fd4a80733202f751da6c12691e6",
+  decision: "99dd4669be2512fa736fe3eb6f485e496256a9b93409abbf9f847c06607a1b6e",
+  discard: "3acd33774d0adef9fa605b3f37382f8d34ae0cbafa4bb3738bcb826304c32496",
 };
 
 test("there is one sample of every record kind", () => {
@@ -160,4 +161,27 @@ test("a look by a changed grader is a different decision record", () => {
   const decision = SAMPLES.find((sample) => sample.kind === "decision");
   assert.ok(decision?.kind === "decision");
   assert.notEqual(keyOf({ ...decision, grader: "9".repeat(64) }), keyOf(decision));
+});
+
+test("a look names the trial evaluation it was made under, and an older look keeps its key", () => {
+  const decision = SAMPLES.find((sample) => sample.kind === "decision");
+  assert.ok(decision?.kind === "decision");
+  assert.notEqual(keyOf({ ...decision, evaluation: "9".repeat(64) }), keyOf(decision));
+  const { evaluation: _, ...before } = decision;
+  // The key the sample had before looks named their evaluation, pinned in PR4.
+  assert.equal(keyOf(before), "ea44116fffd5eacc288a1503cc2ce18009742fd4a80733202f751da6c12691e6");
+});
+
+test("a discard is named by its trial alone", () => {
+  const discard = SAMPLES.find((sample) => sample.kind === "discard");
+  assert.ok(discard?.kind === "discard");
+  assert.equal(keyOf({ ...discard, reason: "another reason" }), keyOf(discard));
+  assert.notEqual(keyOf({ ...discard, trial: "9".repeat(64) }), keyOf(discard));
+});
+
+test("the evaluation hash under runner protocol 1 is the one stored before PR5", () => {
+  const plan = SAMPLES.find((sample) => sample.kind === "plan");
+  assert.ok(plan?.kind === "plan");
+  assert.equal(evaluationHash(plan.evaluation, 1), evaluationHash(plan.evaluation));
+  assert.notEqual(evaluationHash(plan.evaluation, 2), evaluationHash(plan.evaluation));
 });

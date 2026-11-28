@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Config, OWN_MEASUREMENT, PROJECT_PLACEHOLDER } from "./config.ts";
+import { type Config, OWN_MEASUREMENT, PROJECT_PLACEHOLDER, type Variant } from "./config.ts";
 import type { Plan, Task } from "./plan.ts";
 import {
   canonicalJson,
@@ -32,6 +32,13 @@ export interface TrialResult {
   readonly trial: TrialRecord;
   readonly outputs: readonly { readonly record: OutputRecord; readonly content: Buffer }[];
   readonly measurements: readonly MeasurementRecord[];
+}
+
+/** Where a variant's trials run: the folder `{project}` names, and a note for its failures. */
+export interface Place {
+  readonly project: string;
+  /** Added to the reason of a failed trial, such as that a worktree has no dependencies. */
+  readonly failureNote: string | null;
 }
 
 export interface RunSummary {
@@ -208,7 +215,7 @@ export function failureReason(ended: Ended, command: string, timeoutMs: number):
 export async function runTrial(
   task: Task,
   config: Config,
-  project: string,
+  place: Place,
   evaluation: Hash,
   stop?: AbortSignal,
 ): Promise<TrialResult | null> {
@@ -218,7 +225,7 @@ export async function runTrial(
     const output = join(folder, "output");
     writeFileSync(input, task.case.input);
     mkdirSync(output);
-    const argv = config.run.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, project));
+    const argv = config.run.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, place.project));
     const startedAt = performance.now();
     const ended = await runCommand(
       argv,
@@ -270,6 +277,9 @@ export async function runTrial(
     }
     if (reason !== null && status === "complete") {
       status = "failed";
+      if (place.failureNote !== null) {
+        reason = `${reason} (${place.failureNote})`;
+      }
     }
     const trial: TrialRecord = {
       v: RECORD_VERSION,
@@ -298,7 +308,8 @@ export async function runTrial(
 
 /**
  * Saves the plan with its cases, variants and claims, and a run record that fixes the claims
- * in force when the run started. Then runs every task with at most
+ * in force when the run started. Then runs every task, in the folder `placeOf` gives its
+ * variant, with at most
  * `config.concurrency` at once. Each trial is committed by this process as soon as it ends,
  * before the next task starts in its place. When `stop` is aborted, the running commands are
  * ended, their trials are not stored, and no more tasks start.
@@ -306,7 +317,7 @@ export async function runTrial(
 export async function runPlan(
   plan: Plan,
   config: Config,
-  project: string,
+  placeOf: (variant: Variant) => Place,
   store: Store,
   onStored: (trial: TrialRecord, task: Task) => void = () => {},
   stop?: AbortSignal,
@@ -343,7 +354,7 @@ export async function runPlan(
       if (stop?.aborted || broken) {
         return;
       }
-      const result = await runTrial(task, config, project, plan.evaluation, stop);
+      const result = await runTrial(task, config, placeOf(task.variant), plan.evaluation, stop);
       if (result === null) {
         return;
       }
