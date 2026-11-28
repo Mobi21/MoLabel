@@ -7,7 +7,6 @@ import { EXIT_BLOCKED, EXIT_GATE_INCOMPLETE, EXIT_OK, EXIT_REGRESSION, runCli } 
 import { DOCTOR_CACHE_ENV } from "./doctor.ts";
 import {
   casesText,
-  ECHO_AGENT,
   judgeConfig,
   KNOWN_TEXT,
   markerScript,
