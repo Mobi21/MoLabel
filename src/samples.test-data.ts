@@ -127,4 +127,12 @@ export const SAMPLES: readonly AnyRecord[] = [
     costUsd: null,
     seconds: 1.7,
   },
+  {
+    v,
+    kind: "review",
+    reviewer: "sam",
+    seed: 12345,
+    checks: [h("5")],
+    at: "2026-11-28T12:00:00.000Z",
+  },
 ];

@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
   type Claim,
@@ -34,6 +36,7 @@ import {
   type VariantRecord,
 } from "./records.ts";
 import { claimHeadline, makeReport, type Report, reportText } from "./report.ts";
+import { type ReviewSession, startReview } from "./review/server.ts";
 import { DEFAULT_ROUTES, projectRoutes } from "./routes/index.ts";
 import { type RunSummary, runPlan } from "./runner.ts";
 import {
@@ -94,6 +97,7 @@ export const EXIT_GATE_INCOMPLETE = 6;
 export const VALUE_FLAGS: Record<string, readonly string[]> = {
   compare: ["--variant"],
   export: ["--out"],
+  review: ["--reviewer", "--seed", "--limit"],
 };
 
 /** Where `grade` notes the usage limit it stopped at, until a grade ends without one. */
@@ -122,6 +126,8 @@ export interface CliOptions {
   readonly reportLock?: (directory: string) => RunLock;
   /** The environment doctor reads PATH and key variables from, process.env by default. */
   readonly env?: NodeJS.ProcessEnv;
+  /** Called with the review session once its page is served, so a test can drive it. */
+  readonly onReview?: (session: ReviewSession) => void;
   /** Makes the routes judges ask through. A test passes its own to see each prompt. */
   readonly routes?: RouteMaker;
 }
@@ -135,6 +141,7 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel doctor [--fresh] [--json]
        molabel calibrate [--json]
        molabel init [--json]
+       molabel review [--reviewer <name>] [--seed <n>] [--limit <n>] [--open]
        molabel status [--json]
        molabel gate [--strict] [--json]
        molabel export [--markdown] [--out <file>]
@@ -150,6 +157,8 @@ const USAGE = `Usage: molabel [--version] [--help]
   clean           remove the git worktrees compare made for this project
   init            write a starter molabel.toml from what this folder holds, and a cases
                   file if none is found; never overwrites; asks nothing
+  review          serve a local page where a person answers the person checks, from the
+                  keyboard; prints its address; --open also opens it in a browser
   status          what blocks a final decision, each with the command to run next;
                   exits 5 while something blocks
   gate            exit 3 when a claim's final result is worse; --strict also exits 6
@@ -177,6 +186,7 @@ export const FLAGS: Record<string, ReadonlySet<string>> = {
   status: new Set(["--json"]),
   gate: new Set(["--strict", "--json"]),
   export: new Set(["--markdown"]),
+  review: new Set(["--open"]),
 };
 
 function packageVersion(): string {
@@ -580,6 +590,112 @@ function readLimit(project: string): LimitMark | null {
     return JSON.parse(readFileSync(join(project, STORE_DIR, LIMIT_FILE), "utf8")) as LimitMark;
   } catch {
     return null;
+  }
+}
+
+/** Who is reviewing: --reviewer, else MOLABEL_REVIEWER, else the system user name. */
+function reviewerName(given: string | undefined, env: NodeJS.ProcessEnv): string {
+  const fromEnv = env.MOLABEL_REVIEWER;
+  if (given !== undefined) {
+    return given;
+  }
+  if (fromEnv !== undefined && fromEnv !== "") {
+    return fromEnv;
+  }
+  try {
+    return userInfo().username;
+  } catch {
+    return "reviewer";
+  }
+}
+
+/** Opens a URL in the default browser, without a shell. */
+function openBrowser(url: string): void {
+  const [command, args] =
+    process.platform === "win32"
+      ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+      : process.platform === "darwin"
+        ? ["open", [url]]
+        : ["xdg-open", [url]];
+  spawn(command, args, { stdio: "ignore", detached: true })
+    .on("error", () => {})
+    .unref();
+}
+
+/**
+ * Serves the review page under the run lock until the page closes it, --limit answers are
+ * stored, or Ctrl+C. It prints the address, with the token after the "#", through progress.
+ */
+async function reviewCommand(
+  values: ReadonlyMap<string, string>,
+  flags: ReadonlySet<string>,
+  options: CliOptions,
+): Promise<CliResult> {
+  const project = options.cwd;
+  const { config } = loadProject(project);
+  const env = options.env ?? process.env;
+  const number = (flag: string): number | null | string => {
+    const text = values.get(flag);
+    if (text === undefined) {
+      return null;
+    }
+    const value = Number(text);
+    return Number.isInteger(value) && value >= 0 ? value : `${flag} needs a whole number`;
+  };
+  const seed = number("--seed");
+  const limit = number("--limit");
+  if (typeof seed === "string" || typeof limit === "string") {
+    return usageError((typeof seed === "string" ? seed : limit) as string);
+  }
+  if (!config.checks.some((check) => check.test.type === "person")) {
+    return {
+      exitCode: EXIT_OK,
+      stdout: 'No check is for a person. Add by = "person" to a check to review it.\n',
+      stderr: "",
+    };
+  }
+  if (config.people === "none") {
+    return {
+      exitCode: EXIT_OK,
+      stdout: 'people = "none", so every person check is skipped and there is nothing to review.\n',
+      stderr: "",
+    };
+  }
+  const lock = takeRunLock(join(project, STORE_DIR));
+  try {
+    const store = new Store(join(project, STORE_DIR));
+    try {
+      const session = await startReview({
+        config,
+        store,
+        reviewer: reviewerName(values.get("--reviewer"), env),
+        ...(seed === null ? {} : { seed }),
+        limit,
+        log: (line) => options.progress?.(line),
+        ...(options.stop === undefined ? {} : { stop: options.stop }),
+      });
+      if (session.total === 0) {
+        await session.close();
+        return {
+          exitCode: EXIT_OK,
+          stdout:
+            "Nothing to review: no finished trial has an output for a person check. Run molabel run --go first.\n",
+          stderr: "",
+        };
+      }
+      options.progress?.(`Review ${session.total} items at ${session.url}`);
+      options.onReview?.(session);
+      if (flags.has("--open")) {
+        openBrowser(session.url);
+      }
+      const ended = await session.ended;
+      const stdout = `Stored ${ended.answered} answers (${ended.why === "limit" ? "reached --limit" : ended.why === "closed" ? "closed from the page" : "stopped"}). Seed ${session.seed}. Next: molabel status\n`;
+      return { exitCode: ended.why === "stopped" ? EXIT_STOPPED : EXIT_OK, stdout, stderr: "" };
+    } finally {
+      store.close();
+    }
+  } finally {
+    lock.release();
   }
 }
 
@@ -1137,16 +1253,21 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   if (typeof compare === "string") {
     return usageError(compare);
   }
-  let out: string | null = null;
-  const outAt = first === "export" ? rest.indexOf("--out") : -1;
-  if (outAt !== -1) {
-    const file = rest[outAt + 1];
-    if (file === undefined || file.startsWith("-")) {
-      return usageError("--out needs a file name");
+  // Flags that take a value, except compare's, which compareArguments reads.
+  const values = new Map<string, string>();
+  for (const flag of first === "compare" ? [] : (VALUE_FLAGS[first] ?? [])) {
+    const at = rest.indexOf(flag);
+    if (at === -1) {
+      continue;
     }
-    out = file;
-    rest.splice(outAt, 2);
+    const value = rest[at + 1];
+    if (value === undefined || value.startsWith("-")) {
+      return usageError(`${flag} needs a value`);
+    }
+    values.set(flag, value);
+    rest.splice(at, 2);
   }
+  const out = values.get("--out") ?? null;
   const unknown = compare === null ? rest.find((flag) => !allowed.has(flag)) : undefined;
   if (unknown !== undefined) {
     return usageError(`unknown argument ${unknown}`);
@@ -1155,6 +1276,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   try {
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "review") {
+      return await reviewCommand(values, flags, options);
     }
     if (first === "init") {
       return initCommand(flags, options);

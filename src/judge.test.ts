@@ -354,9 +354,9 @@ test("each judge call's usage is stored and totalled in grade's output", async (
   });
 });
 
-test("a judge check refuses a person, a missing route and a bad batch", async () => {
+test("a judge check refuses judge settings on a person check, a missing route and a bad batch", async () => {
   const bad: [string, string, RegExp][] = [
-    ['by = "judge"', 'by = "person"', /answered by a person come in a later version/],
+    ['by = "judge"', 'by = "person"', /unknown person check setting route/],
     ['route = "judge"', 'route = "nope"', /route must name a \[routes\.<name>\] table/],
     ["batch = 1", "batch = 0", /batch must be a whole number from 1 to 100/],
     ["batch = 1", "batch = 1\nknown_pass = 1.5", /known_pass must be a share/],
