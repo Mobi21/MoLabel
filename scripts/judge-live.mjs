@@ -86,9 +86,12 @@ async function judgeAll(batch) {
 const one = await judgeAll(1);
 const ten = await judgeAll(10);
 const said = (value) => (value.type === "unknown" ? "unknown" : value.type);
-const right = (run) => run.verdicts.filter((value, index) => said(value) === items[index].truth).length;
+const right = (run) =>
+  run.verdicts.filter((value, index) => said(value) === items[index].truth).length;
 const unknown = (run) => run.verdicts.filter((value) => value.type === "unknown").length;
-const differ = one.verdicts.filter((value, index) => said(value) !== said(ten.verdicts[index])).length;
+const differ = one.verdicts.filter(
+  (value, index) => said(value) !== said(ten.verdicts[index]),
+).length;
 const pct = (n) => `${((n / ITEMS) * 100).toFixed(1)}%`;
 console.log(`model ${MODEL}, ${ITEMS} items, half planted wrong`);
 for (const [size, run] of [
@@ -99,4 +102,6 @@ for (const [size, run] of [
     `batch ${size}: ${run.calls} calls, right ${right(run)}/${ITEMS} (${pct(right(run))}), unknown ${unknown(run)}, input tokens ${run.input} (${(run.input / ITEMS).toFixed(0)} per check)`,
   );
 }
-console.log(`verdicts that differ between batch 1 and batch 10: ${differ}/${ITEMS} (${pct(differ)})`);
+console.log(
+  `verdicts that differ between batch 1 and batch 10: ${differ}/${ITEMS} (${pct(differ)})`,
+);
