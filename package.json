@@ -32,7 +32,9 @@
     "check:doctor": "node scripts/doctor-test.mjs",
     "perf:doctor": "node scripts/perf-doctor.mjs",
     "check:judge": "node scripts/judge-test.mjs",
-    "perf:grade": "node scripts/perf-grade.mjs"
+    "perf:grade": "node scripts/perf-grade.mjs",
+    "check:status": "node scripts/status-test.mjs",
+    "perf:status": "node scripts/perf-status.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

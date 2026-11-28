@@ -99,6 +99,12 @@ export interface Report {
   readonly cases: { readonly included: number; readonly heldOutLeftOut: number };
   /** What keeps the plan from being finished: trials to run or retry, and slots to grade. */
   readonly unfinished: { readonly trials: number; readonly ungraded: number };
+  /** The plan's trials as `run` counts them. */
+  readonly trialCounts: {
+    readonly toRun: number;
+    readonly toRetry: number;
+    readonly exhausted: number;
+  };
   readonly claims: {
     /** Hash of the claims this report reads. */
     readonly current: Hash;
@@ -411,6 +417,11 @@ export function makeReport(
     planSaved: store?.has("plan", plan.key) ?? false,
     cases: { included: plan.cases.length, heldOutLeftOut: plan.heldOutLeftOut },
     unfinished,
+    trialCounts: {
+      toRun: plan.trials.toRun,
+      toRetry: plan.trials.toRetry,
+      exhausted: plan.trials.exhausted,
+    },
     claims: {
       current: config.claimsFile,
       atRunStart,
@@ -459,7 +470,7 @@ function points(share: number): string {
 type ClaimEntry = Report["claims"]["list"][number];
 
 /** The first line of a claim: its result, and beside a "cannot tell", the reason. */
-function claimHeadline(claim: ClaimEntry, report: Report): string {
+export function claimHeadline(claim: ClaimEntry, report: Report): string {
   const decision = claim.decision;
   if (decision.state === "no plan") {
     return "no decision: no run has saved this plan. molabel run --go saves it.";

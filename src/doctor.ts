@@ -159,6 +159,18 @@ function writeCache(file: string, cached: Cached): void {
   renameSync(part, file);
 }
 
+/**
+ * The cached result for these routes, PATH and keys, or null when doctor has not checked
+ * them. Starts nothing and asks no model.
+ */
+export function cachedDoctor(
+  routes: readonly RouteSettings[],
+  env: NodeJS.ProcessEnv = process.env,
+): DoctorResult | null {
+  const cached = readCache(cacheFile(env), cacheKey(routes, env));
+  return cached === null ? null : { ...cached, fromCache: true };
+}
+
 export interface DoctorOptions {
   readonly routes: readonly RouteSettings[];
   readonly env?: NodeJS.ProcessEnv;

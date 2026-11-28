@@ -218,6 +218,19 @@ export class Store {
     return found;
   }
 
+  /** Every record of every kind, in the order the store wrote them. */
+  all(): Stored[] {
+    const rows = this.#db.prepare("select seq, key, body from record order by seq").all();
+    const found: Stored[] = [];
+    for (const row of rows) {
+      const record = JSON.parse(String(row.body)) as RecordOf<RecordKind>;
+      if (this.#visible(record)) {
+        found.push({ key: String(row.key), seq: Number(row.seq), record });
+      }
+    }
+    return found;
+  }
+
   /** Rows of a kind, including any output whose content file has gone missing. */
   count(kind: RecordKind): number {
     const row = this.#db.prepare("select count(*) as n from record where kind = ?").get(kind);

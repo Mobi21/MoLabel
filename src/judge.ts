@@ -135,6 +135,9 @@ export function readKnown(file: string): { items: KnownItem[]; hash: Hash } {
   return { items, hash: hashText(text) };
 }
 
+/** The reason of a judge whose items can be read but that has not been checked on them. */
+export const UNCHECKED = "molabel calibrate checks it";
+
 export type JudgeStatus =
   | { readonly state: "passed" | "failed"; readonly record: CalibrationRecord }
   | { readonly state: "not checked"; readonly reason: string };
@@ -166,7 +169,7 @@ export function judgeStatus(check: JudgeCheck, store: Store | null): JudgeStatus
   }
   const record = store?.get("calibration", calibrationKey(check, hash))?.record;
   if (record === undefined) {
-    return { state: "not checked", reason: "molabel calibrate checks it" };
+    return { state: "not checked", reason: UNCHECKED };
   }
   return { state: record.passed ? "passed" : "failed", record };
 }
