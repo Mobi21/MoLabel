@@ -2,8 +2,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type CaseRecord,
+  type CheckRecord,
+  type ClaimRecord,
+  canonicalJson,
   type EvaluationSettings,
+  type GraderRecord,
   type Hash,
+  hashJson,
   hashText,
   type Json,
   keyOf,
@@ -20,7 +25,21 @@ export const PROJECT_PLACEHOLDER = "{project}";
 const DEFAULT_TRIALS = 1;
 const DEFAULT_TIMEOUT_S = 300;
 const DEFAULT_CONCURRENCY = 4;
-const STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const DEFAULT_CHECK_TIMEOUT_S = 30;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const NAME_RULE =
+  'must start with a letter or digit and use only letters, digits, ".", "_" and "-"';
+
+/**
+ * How molabel's own code checks work: how text is compared, how JSON is read and how a check
+ * command's exit code is read. It is part of every code grader's identity, so bumping it
+ * regrades every code check.
+ */
+export const CODE_CHECKS_VERSION = 1;
+
+/** The names of measurements molabel records itself start with this. */
+export const OWN_MEASUREMENT = "molabel.";
+
 const TOP_LEVEL_KEYS = new Set([
   "run",
   "cases",
@@ -30,7 +49,19 @@ const TOP_LEVEL_KEYS = new Set([
   "concurrency",
   "held_out",
   "variants",
+  "checks",
+  "claims",
+  "measurements",
 ]);
+const CHECK_KEYS = new Set(["stage", "type", "key", "value", "fields", "command", "timeout"]);
+/** The settings each type of check takes, besides `stage`, `type` and `key`. */
+const CHECK_SETTINGS: Record<CheckTest["type"], readonly string[]> = {
+  contains: ["value"],
+  equals: ["value"],
+  json: ["fields"],
+  command: ["command", "timeout"],
+};
+const CLAIM_KEYS = new Set(["text", "measure", "left", "right", "improve_by", "regress_by"]);
 const CASE_FIELDS = new Set(["id", "input", "key", "family", "group", "heldOut"]);
 
 export interface Variant {
@@ -48,6 +79,41 @@ export interface Case {
   readonly expected: string | null;
 }
 
+/**
+ * What a code check tests. With `key` the case's key is the expected text (`contains`,
+ * `equals`) or the expected JSON (`json`), or is handed to the command (`command`).
+ */
+export type CheckTest =
+  | {
+      readonly type: "contains" | "equals";
+      readonly key: boolean;
+      /** The expected text when `key` is false. */
+      readonly value: string | null;
+    }
+  | { readonly type: "json"; readonly key: boolean; readonly fields: readonly string[] }
+  | {
+      readonly type: "command";
+      readonly key: boolean;
+      readonly command: readonly string[];
+      readonly timeoutS: number;
+    };
+
+/** A code check from `[checks.<name>]`: one question asked of one stage of every trial. */
+export interface Check {
+  readonly name: string;
+  readonly stage: string;
+  readonly test: CheckTest;
+  readonly record: CheckRecord;
+  readonly key: Hash;
+  readonly grader: GraderRecord;
+  readonly graderKey: Hash;
+}
+
+export interface Claim {
+  readonly name: string;
+  readonly record: ClaimRecord;
+}
+
 export interface Config {
   /** The command that runs one case, as an argument list. Started without a shell. */
   readonly run: readonly string[];
@@ -58,6 +124,12 @@ export interface Config {
   readonly concurrency: number;
   readonly variants: readonly Variant[];
   readonly cases: readonly Case[];
+  readonly checks: readonly Check[];
+  readonly claims: readonly Claim[];
+  /** Hash of the claims as read, so comments and table order do not change it. */
+  readonly claimsFile: Hash;
+  /** The stage in which the run command reports named numbers as a JSON object, if any. */
+  readonly measurements: string | null;
   readonly evaluation: EvaluationSettings;
 }
 
@@ -210,11 +282,8 @@ export function loadConfig(project: string): Config {
   }
   const lowered = new Set<string>();
   for (const stage of stages) {
-    if (!STAGE_NAME.test(stage)) {
-      fail(
-        "stages",
-        `stage ${JSON.stringify(stage)} must start with a letter or digit and use only letters, digits, ".", "_" and "-"`,
-      );
+    if (!NAME.test(stage)) {
+      fail("stages", `stage ${JSON.stringify(stage)} ${NAME_RULE}`);
     }
     if (lowered.has(stage.toLowerCase())) {
       fail("stages", `stage ${stage} is declared twice`);
@@ -286,6 +355,22 @@ export function loadConfig(project: string): Config {
     }
   }
 
+  const checks = parseChecks(root.checks, stages, fail);
+  const claims = parseClaims(
+    root.claims,
+    new Set(checks.map((check) => check.name)),
+    new Set(variants.map((variant) => variant.name)),
+    fail,
+  );
+
+  const measurements = root.measurements ?? null;
+  if (
+    measurements !== null &&
+    (typeof measurements !== "string" || !stages.includes(measurements))
+  ) {
+    fail("measurements", "measurements must name a declared stage");
+  }
+
   return {
     run,
     stages,
@@ -294,11 +379,186 @@ export function loadConfig(project: string): Config {
     concurrency,
     variants,
     cases,
+    checks,
+    claims: claims.claims,
+    claimsFile: claims.hash,
+    measurements,
     evaluation: {
       run,
       stages,
       cases: cases.map((entry) => entry.key).sort(),
-      checks: [],
+      checks: checks.map((check) => check.key).sort(),
     },
   };
+}
+
+type Fail = (path: string, detail: string) => never;
+
+/** The `[<name>.<entry>]` tables under `name`, each with a valid entry name. */
+function tablesOf(value: TomlValue | undefined, name: string, fail: Fail): [string, TomlTable][] {
+  if (value === undefined) {
+    return [];
+  }
+  if (!isTable(value)) {
+    fail(name, `${name} must hold [${name}.<name>] tables`);
+  }
+  return Object.entries(value).map(([entry, table]): [string, TomlTable] => {
+    const path = `${name}.${entry}`;
+    if (!NAME.test(entry)) {
+      fail(path, `the name ${JSON.stringify(entry)} ${NAME_RULE}`);
+    }
+    if (!isTable(table)) {
+      fail(path, `${path} must be a [${path}] table`);
+    }
+    return [entry, table];
+  });
+}
+
+/**
+ * Reads `[checks.<name>]`. A check names a stage and a `type`, and what it compares with:
+ * `key = true` for the case's key, or a fixed `value` for `contains` and `equals`.
+ */
+function parseChecks(value: TomlValue | undefined, stages: readonly string[], fail: Fail): Check[] {
+  return tablesOf(value, "checks", fail).map(([name, table]) => {
+    const path = `checks.${name}`;
+    const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
+    for (const key of Object.keys(table)) {
+      if (!CHECK_KEYS.has(key)) {
+        fail(at(key), `unknown check setting ${key}`);
+      }
+    }
+    const stage = table.stage;
+    if (typeof stage !== "string" || !stages.includes(stage)) {
+      fail(at("stage"), `${path}.stage must name a declared stage`);
+    }
+    const type = table.type;
+    if (typeof type !== "string" || !Object.hasOwn(CHECK_SETTINGS, type)) {
+      fail(at("type"), `${path}.type must be "contains", "equals", "json" or "command"`);
+    }
+    const checkType = type as CheckTest["type"];
+    for (const setting of ["value", "fields", "command", "timeout"]) {
+      if (table[setting] !== undefined && !CHECK_SETTINGS[checkType].includes(setting)) {
+        fail(at(setting), `${setting} does not apply to a ${checkType} check`);
+      }
+    }
+    if (table.key !== undefined && typeof table.key !== "boolean") {
+      fail(at("key"), "key must be true or false");
+    }
+    const key = table.key === true;
+    let test: CheckTest;
+    if (checkType === "contains" || checkType === "equals") {
+      const text = table.value;
+      if (key === (text !== undefined)) {
+        fail(path, `${path} needs exactly one of key = true or value`);
+      }
+      if (text !== undefined && typeof text !== "string") {
+        fail(at("value"), "value must be a string");
+      }
+      test = { type: checkType, key, value: text ?? null };
+    } else if (checkType === "json") {
+      const fields = stringList(
+        table.fields ?? [],
+        (detail) => fail(at("fields"), detail),
+        "fields",
+      );
+      test = { type: checkType, key, fields };
+    } else {
+      if (table.command === undefined) {
+        fail(path, `${path} needs a command`);
+      }
+      const command = stringList(table.command, (detail) => fail(at("command"), detail), "command");
+      if (command.length === 0 || command[0] === "") {
+        fail(at("command"), "command must name a command");
+      }
+      const timeoutS = table.timeout ?? DEFAULT_CHECK_TIMEOUT_S;
+      if (typeof timeoutS !== "number" || !(timeoutS > 0) || !Number.isFinite(timeoutS)) {
+        fail(at("timeout"), "timeout must be a number of seconds above 0");
+      }
+      test = { type: checkType, key, command, timeoutS };
+    }
+    // Everything that could change an answer: the stage, the test and how molabel runs it.
+    const spec = { stage, ...test } as Json;
+    const record: CheckRecord = {
+      v: RECORD_VERSION,
+      kind: "check",
+      name,
+      by: "code",
+      answer: "pass_fail",
+      ask: canonicalJson(spec),
+      scale: null,
+    };
+    const grader: GraderRecord = {
+      v: RECORD_VERSION,
+      kind: "grader",
+      by: "code",
+      identity: { codeChecks: CODE_CHECKS_VERSION, check: spec },
+    };
+    return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
+  });
+}
+
+/**
+ * Reads `[claims.<name>]`: a sentence, the check it is measured by, the two variants it
+ * compares, and `improve_by` and `regress_by`, shares from 0 to 1 that default to 0. The hash
+ * covers the claims as read, so editing a comment or reordering the tables does not change it.
+ */
+function parseClaims(
+  value: TomlValue | undefined,
+  checks: ReadonlySet<string>,
+  variants: ReadonlySet<string>,
+  fail: Fail,
+): { claims: Claim[]; hash: Hash } {
+  const read = tablesOf(value, "claims", fail).map(([name, table]) => {
+    const path = `claims.${name}`;
+    const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
+    for (const key of Object.keys(table)) {
+      if (!CLAIM_KEYS.has(key)) {
+        fail(at(key), `unknown claim setting ${key}`);
+      }
+    }
+    const text = (key: string): string => {
+      const found = table[key];
+      if (typeof found !== "string" || found === "") {
+        fail(at(key), `${path}.${key} must be a non-empty string`);
+      }
+      return found;
+    };
+    const share = (key: string): number => {
+      const found = table[key] ?? 0;
+      if (typeof found !== "number" || !(found >= 0 && found <= 1)) {
+        fail(at(key), `${key} must be a share from 0 to 1`);
+      }
+      return found;
+    };
+    const measure = text("measure");
+    if (!checks.has(measure)) {
+      fail(at("measure"), `measure ${measure} is not a check`);
+    }
+    const left = text("left");
+    const right = text("right");
+    if (!variants.has(left)) {
+      fail(at("left"), `left names ${left}, which is not a variant`);
+    }
+    if (!variants.has(right)) {
+      fail(at("right"), `right names ${right}, which is not a variant`);
+    }
+    if (left === right) {
+      fail(at("right"), "a claim compares two different variants");
+    }
+    return {
+      name,
+      text: text("text"),
+      measure,
+      left,
+      right,
+      improveBy: share("improve_by"),
+      regressBy: share("regress_by"),
+    };
+  });
+  const hash = hashJson([...read].sort((a, b) => (a.name < b.name ? -1 : 1)));
+  const claims = read.map(({ name, ...claim }) => ({
+    name,
+    record: { v: RECORD_VERSION, kind: "claim" as const, ...claim, claimsFile: hash },
+  }));
+  return { claims, hash };
 }

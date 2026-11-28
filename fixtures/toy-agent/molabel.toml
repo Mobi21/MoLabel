@@ -2,7 +2,9 @@
 # the 10 of 50 cases that need one. cases.jsonl is written by make-cases.mjs.
 run = ["node", "{project}/agent.mjs"]
 cases = "cases.jsonl"
-stages = ["answer"]
+stages = ["answer", "usage"]
+# The agent reports named numbers in the usage stage, as a JSON object.
+measurements = "usage"
 concurrency = 1
 timeout = 30
 
@@ -11,3 +13,15 @@ carry = true
 
 [variants.sloppy]
 carry = false
+
+# The answer must equal the case's key.
+[checks.correct]
+stage = "answer"
+type = "equals"
+key = true
+
+[claims.carry-matters]
+text = "Carrying digits makes the agent add correctly more often"
+measure = "correct"
+left = "careful"
+right = "sloppy"

@@ -182,6 +182,20 @@ export interface PlanRecord {
   readonly slots: readonly PlanSlot[];
 }
 
+/**
+ * One `run --go` that started: the plan it set out to do, the evaluation hash its trials run
+ * under, and the hash of the claims in force. The earliest run under an evaluation hash fixes
+ * the claims that results under it are read against. Added after the first version of the
+ * store; records written before it still load.
+ */
+export interface RunRecord {
+  readonly v: number;
+  readonly kind: "run";
+  readonly plan: Hash;
+  readonly evaluation: Hash;
+  readonly claimsFile: Hash;
+}
+
 export type AnyRecord =
   | CaseRecord
   | VariantRecord
@@ -192,7 +206,8 @@ export type AnyRecord =
   | VerdictRecord
   | MeasurementRecord
   | ClaimRecord
-  | PlanRecord;
+  | PlanRecord
+  | RunRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -208,6 +223,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "measurement",
   "claim",
   "plan",
+  "run",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -296,6 +312,8 @@ function identityOf(record: AnyRecord): Json {
         variants: record.variants,
         slots: record.slots,
       };
+    case "run":
+      return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
   }
 }
 

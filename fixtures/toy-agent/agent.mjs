@@ -1,6 +1,7 @@
 // A stand-in for an agent. It reads "A + B" from MOLABEL_INPUT and writes the sum to the
 // "answer" stage. With the setting carry = false it adds digit by digit and drops every
-// carry, so it is wrong on exactly the cases that need one.
+// carry, so it is wrong on exactly the cases that need one. It reports how many carries it
+// made in the "usage" stage, as a measurement.
 //
 // For the resume test: with TOY_SIGNAL_DIR and TOY_HANG_AFTER=N set, the call after the
 // Nth writes TOY_SIGNAL_DIR/signal holding its process id and then hangs. With concurrency 1
@@ -48,4 +49,6 @@ function addWithoutCarry(x, y) {
 }
 
 const answer = settings.carry ? a + b : addWithoutCarry(a, b);
+const carries = settings.carry ? Number(addWithoutCarry(a, b) !== a + b) : 0;
 writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), String(answer));
+writeFileSync(join(process.env.MOLABEL_OUTPUT, "usage"), JSON.stringify({ carries }));

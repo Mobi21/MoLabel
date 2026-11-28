@@ -15,6 +15,7 @@ const PINNED: Record<string, string> = {
   measurement: "ae2b626a663bd7ad9a0593579186afcc589994b6e026c1d906353d12eb1de42b",
   claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
   plan: "8dbb49048b874d0843ae67b1334d231fa96feda275b9f3f4d7da6ef30ac4789b",
+  run: "ad07c75d25ac9ab4f7abea0345a1c00dc6d3fb7c2e448fab58952ed7d67c7f1a",
 };
 
 test("there is one sample of every record kind", () => {

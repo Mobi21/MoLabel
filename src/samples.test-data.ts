@@ -85,4 +85,5 @@ export const SAMPLES: readonly AnyRecord[] = [
     variants: [h("d")],
     slots: [{ family: "refund", case: h("5"), n: 1, stage: "answer", check: null }],
   },
+  { v, kind: "run", plan: h("6"), evaluation: h("e"), claimsFile: h("4") },
 ];
