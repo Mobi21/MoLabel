@@ -11,7 +11,9 @@ import {
   buildQueue,
   currentAnswers,
   masked,
+  pickOrder,
   type QueueItem,
+  type Shown,
   shuffled,
 } from "./queue.ts";
 
@@ -52,9 +54,12 @@ export interface ReviewSession {
 export interface ItemPayload {
   readonly id: string;
   readonly question: string;
-  readonly answer: "pass_fail" | "scale";
+  readonly answer: "pass_fail" | "scale" | "pick";
   readonly scale: { readonly min: number; readonly max: number } | null;
-  readonly output: string;
+  /** The output to assess, or null for a pick. */
+  readonly output: string | null;
+  /** For a pick, the outputs in the order shown, labelled only A, B, C and on. */
+  readonly options: readonly { readonly label: string; readonly text: string }[] | null;
   readonly key: string | null;
   readonly previous: { readonly answer: string; readonly note: string | null } | null;
 }
@@ -97,8 +102,16 @@ function sameToken(given: string | string[] | undefined, token: string): boolean
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const LABELS = "ABCDEFGHI";
+
 function shownAnswer(verdict: VerdictRecord): string {
   const value = verdict.value;
+  if (value.type === "pick") {
+    return LABELS[value.index] ?? "?";
+  }
+  if (value.type === "same") {
+    return "the same";
+  }
   return value.type === "score"
     ? String(value.score)
     : value.type === "unknown"
@@ -155,15 +168,42 @@ export async function startReview(options: ReviewOptions): Promise<ReviewSession
 
   let answers = currentAnswers(config, store);
   let answered = 0;
+  /**
+   * The outputs in the order shown: for a pick answered before, the order it was answered in,
+   * so a correction's index means the same; otherwise the order the seed gives.
+   */
+  const shownFor = (item: QueueItem): readonly Shown[] => {
+    if (item.check.test.answer !== "pick") {
+      return item.outputs;
+    }
+    const previous = answers.get(item.item);
+    if (previous !== undefined) {
+      const order = previous.outputs.map((output) =>
+        item.outputs.find((entry) => entry.output === output),
+      );
+      if (order.every((entry) => entry !== undefined)) {
+        return order as Shown[];
+      }
+    }
+    return pickOrder(item, seed);
+  };
   const payload = (item: QueueItem): ItemPayload => {
     const previous = answers.get(item.item);
     const test = item.check.test;
+    const shown = shownFor(item);
+    const pick = test.answer === "pick";
     return {
       id: item.id,
       question: masked(test.question, config.mask),
       answer: test.answer,
       scale: test.scale,
-      output: masked(item.output, config.mask),
+      output: pick ? null : masked(shown[0]?.text ?? "", config.mask),
+      options: pick
+        ? shown.map((entry, index) => ({
+            label: LABELS[index] as string,
+            text: masked(entry.text, config.mask),
+          }))
+        : null,
       key: item.key === null ? null : masked(item.key, config.mask),
       previous:
         previous === undefined ? null : { answer: shownAnswer(previous), note: previous.note },
@@ -191,7 +231,8 @@ export async function startReview(options: ReviewOptions): Promise<ReviewSession
     if (item === undefined) {
       return null;
     }
-    const value = answerValue(given, item.check);
+    const shown = shownFor(item);
+    const value = answerValue(given, item.check, shown.length);
     if (
       typeof value === "string" ||
       (note !== null && note !== undefined && typeof note !== "string")
@@ -205,7 +246,8 @@ export async function startReview(options: ReviewOptions): Promise<ReviewSession
     const before = answers.get(item.item);
     const revision = before === undefined ? 1 : (before.revision ?? 1) + 1;
     const verdict: VerdictRecord = {
-      ...item.wanted.verdict,
+      ...item.base,
+      outputs: shown.map((entry) => entry.output),
       grader: grader.key,
       value,
       note:

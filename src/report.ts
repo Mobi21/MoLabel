@@ -1,7 +1,15 @@
 import { type Case, type Check, type Config, OWN_MEASUREMENT, type Variant } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
 import { isJudge, judgeStatus, statusText } from "./judge.ts";
-import { isPerson, itemKey, personAnswers, scaleShare } from "./person.ts";
+import {
+  isPerson,
+  itemKey,
+  type PersonCheck,
+  personAnswers,
+  pickFromSide,
+  pickSlot,
+  scaleShare,
+} from "./person.ts";
 import { discardedTrials, finishedTrials, makePlan, trialSlot } from "./plan.ts";
 import {
   type DecisionRecord,
@@ -14,6 +22,7 @@ import {
   type VerdictValue,
 } from "./records.ts";
 import {
+  type Bounds,
   type Decision,
   decideFrom,
   gatherEvidence,
@@ -22,6 +31,7 @@ import {
   type PairedSlot,
   type SideCounts,
   WEAK_EFFECTIVE_GROUPS,
+  wilson,
 } from "./stats.ts";
 import type { Store, Stored } from "./store.ts";
 
@@ -57,6 +67,9 @@ export function rates(
       const share = scaleShare(value.score, scale);
       yes += share;
       no += 1 - share;
+    } else if (value.type === "same") {
+      yes += 0.5;
+      no += 0.5;
     } else if (value.type === "yes") {
       yes += 1;
     } else if (value.type === "no") {
@@ -153,6 +166,31 @@ export interface Report {
     readonly person: string | null;
     readonly variants: readonly ({ readonly variant: string } & Rates)[];
   }[];
+  /** For each pick check: how often each shown position was picked, and slots decided as the same. */
+  readonly picks: readonly {
+    readonly name: string;
+    readonly variants: readonly string[];
+    /** Slots where every shown variant wrote the same output: the same, with no person asked. */
+    readonly identical: number;
+    readonly positions: readonly {
+      readonly label: string;
+      readonly picked: number;
+      readonly share: number | null;
+    }[];
+    readonly same: number;
+    readonly cannotSay: number;
+  }[];
+  /** For each judge with agrees_with: how often its verdict matches a person's on the same output. */
+  readonly agreement: readonly {
+    readonly judge: string;
+    readonly person: string;
+    /** Outputs both answered yes or no. */
+    readonly compared: number;
+    readonly agreed: number;
+    readonly interval: Bounds | null;
+    readonly judgeYesPersonNo: number;
+    readonly judgeNoPersonYes: number;
+  }[];
   readonly measurements: readonly {
     readonly name: string;
     readonly variants: readonly {
@@ -179,6 +217,9 @@ function sideCounts(
   if (value.type === "score" && scale !== null) {
     const share = scaleShare(value.score, scale);
     return { yes: share, no: 1 - share, unknown: 0 };
+  }
+  if (value.type === "same") {
+    return { yes: 0.5, no: 0.5, unknown: 0 };
   }
   switch (value.type) {
     case "yes":
@@ -265,6 +306,9 @@ export function makeReport(
     if (testCase === undefined || trial === undefined) {
       return null;
     }
+    if (isPerson(check) && check.test.answer === "pick") {
+      return pickLookup(check, variant, slot, trial, testCase);
+    }
     const wanted = wantedVerdict(check, trial, testCase);
     if (isPerson(check)) {
       const answer = answersOf(check).get(itemKey(wanted.verdict));
@@ -272,6 +316,58 @@ export function makeReport(
     }
     const verdict = verdicts.get(wanted.key);
     return { trial, case: testCase, value: verdict?.record.value ?? null };
+  }
+  const byName = new Map(config.variants.map((variant) => [variant.name, variant]));
+  /** Slots of each pick check where every shown variant wrote the same output. */
+  const identicalSlots = new Map<string, Set<string>>();
+  /**
+   * A pick slot from one variant's side. A variant the check does not show has no slot. A
+   * slot waits while a shown variant has no finished trial there, and is "the same" without
+   * a person when every shown variant wrote the same output.
+   */
+  function pickLookup(
+    check: PersonCheck,
+    variant: Variant,
+    slot: PlanSlot,
+    trial: Stored<"trial">,
+    testCase: Case,
+  ): { trial: Stored<"trial">; case: Case; value: VerdictValue | null } | null {
+    const shown = check.test.variants ?? [];
+    if (!shown.includes(variant.name)) {
+      return null;
+    }
+    const outputOf = (entry: Stored<"trial"> | undefined): string | null =>
+      entry?.record.stages.find((stage) => stage.name === check.stage)?.output ?? null;
+    const own = outputOf(trial);
+    if (own === null) {
+      return {
+        trial,
+        case: testCase,
+        value: { type: "unknown", reason: `the trial wrote no ${check.stage} stage` },
+      };
+    }
+    const trials = shown.map((name) => {
+      const other = byName.get(name);
+      return other === undefined
+        ? undefined
+        : finished.get(trialSlot(other.key, slot.case, slot.n));
+    });
+    if (trials.some((entry) => entry === undefined)) {
+      return { trial, case: testCase, value: null };
+    }
+    const pick = pickSlot(check, trials.map(outputOf), check.test.key ? testCase.record.key : null);
+    if (pick.identical) {
+      const seen = identicalSlots.get(check.name) ?? new Set();
+      seen.add(`${slot.case} ${slot.n}`);
+      identicalSlots.set(check.name, seen);
+      return { trial, case: testCase, value: { type: "same" } };
+    }
+    const answer = answersOf(check).get(pick.item);
+    return {
+      trial,
+      case: testCase,
+      value: answer === undefined ? null : pickFromSide(own, answer),
+    };
   }
   const answers = new Map<string, ReturnType<typeof personAnswers>>();
   /** The answer that counts for each item of a person check, read once per report. */
@@ -326,6 +422,84 @@ export function makeReport(
       return { variant: variant.name, ...rates(values, slots, scaleOf(check)) };
     }),
   }));
+  const LABELS = "ABCDEFGHI";
+  const picks = config.checks
+    .filter((check): check is PersonCheck => isPerson(check) && check.test.answer === "pick")
+    .map((check) => {
+      const shown = check.test.variants ?? [];
+      const counts = shown.map(() => 0);
+      let same = 0;
+      let cannotSay = 0;
+      for (const answer of answersOf(check).values()) {
+        if (answer.value.type === "pick" && answer.value.index < counts.length) {
+          counts[answer.value.index] = (counts[answer.value.index] ?? 0) + 1;
+        } else if (answer.value.type === "same") {
+          same += 1;
+        } else if (answer.value.type === "unknown") {
+          cannotSay += 1;
+        }
+      }
+      const picked = counts.reduce((sum, count) => sum + count, 0);
+      return {
+        name: check.name,
+        variants: shown,
+        identical: identicalSlots.get(check.name)?.size ?? 0,
+        positions: counts.map((count, index) => ({
+          label: LABELS[index] as string,
+          picked: count,
+          share: picked === 0 ? null : count / picked,
+        })),
+        same,
+        cannotSay,
+      };
+    });
+
+  // A judge against the person check it names, on every output of a finished trial that both
+  // answered with yes or no. Trials sharing an output and key share both answers, so each such
+  // pair is counted once.
+  const agreement = config.checks.filter(isJudge).flatMap((judge) => {
+    const person = config.checks.find((entry) => entry.name === judge.test.agreesWith);
+    if (person === undefined || !isPerson(person)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const tally = { compared: 0, agreed: 0, judgeYesPersonNo: 0, judgeNoPersonYes: 0 };
+    for (const trial of finished.values()) {
+      const testCase = config.cases.find((entry) => entry.key === trial.record.case);
+      if (testCase === undefined) {
+        continue;
+      }
+      const wantedJudge = wantedVerdict(judge, trial, testCase);
+      const personItem = itemKey(wantedVerdict(person, trial, testCase).verdict);
+      const pair = `${wantedJudge.key} ${personItem}`;
+      if (seen.has(pair)) {
+        continue;
+      }
+      seen.add(pair);
+      const said = verdicts.get(wantedJudge.key)?.record.value.type;
+      const answered = answersOf(person).get(personItem)?.value.type;
+      if ((said !== "yes" && said !== "no") || (answered !== "yes" && answered !== "no")) {
+        continue;
+      }
+      tally.compared += 1;
+      if (said === answered) {
+        tally.agreed += 1;
+      } else if (said === "yes") {
+        tally.judgeYesPersonNo += 1;
+      } else {
+        tally.judgeNoPersonYes += 1;
+      }
+    }
+    return [
+      {
+        judge: judge.name,
+        person: person.name,
+        ...tally,
+        interval: wilson(tally.agreed, tally.compared),
+      },
+    ];
+  });
+
   const unfinished = {
     trials: plan.trials.toRun + plan.trials.toRetry,
     ungraded,
@@ -506,6 +680,8 @@ export function makeReport(
     },
     toRecord,
     checks,
+    picks,
+    agreement,
     measurements,
   };
 }
@@ -690,6 +866,30 @@ export function reportText(
       ]),
     );
     ungraded += check.variants.reduce((sum, row) => sum + row.slots - row.graded, 0);
+  }
+  for (const pick of report.picks) {
+    lines.push(
+      "",
+      `Pick ${pick.name}, between ${pick.variants.join(", ")}: the person picks the better output, shown in a shuffled order. In a claim, left picked counts +1, right picked -1, the same 0.`,
+    );
+    lines.push(
+      `  Positions picked: ${pick.positions.map((position) => `${position.label} ${position.picked}${position.share === null ? "" : ` (${percent(position.share)})`}`).join(", ")}; the same ${pick.same}; cannot say ${pick.cannotSay}.`,
+    );
+    if (pick.identical > 0) {
+      lines.push(
+        `  ${pick.identical} slots had the same output on every variant and count as the same, with no person asked.`,
+      );
+    }
+  }
+  for (const entry of report.agreement) {
+    lines.push("", `Judge ${entry.judge} against person check ${entry.person}`);
+    if (entry.compared === 0 || entry.interval === null) {
+      lines.push("  No output has both a judge's and a person's yes or no yet.");
+    } else {
+      lines.push(
+        `  Agree on ${entry.agreed} of ${entry.compared} outputs (${percent(entry.interval.estimate)}, 95% Wilson interval ${percent(entry.interval.low)} to ${percent(entry.interval.high)}). Judge yes where the person said no: ${entry.judgeYesPersonNo}. Judge no where the person said yes: ${entry.judgeNoPersonYes}.`,
+      );
+    }
   }
   if (report.measurements.length > 0) {
     lines.push("", "Measurements, mean per variant (trials)");

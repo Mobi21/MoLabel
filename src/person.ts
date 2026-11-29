@@ -5,6 +5,7 @@ import {
   hashJson,
   RECORD_VERSION,
   type VerdictRecord,
+  type VerdictValue,
 } from "./records.ts";
 import type { Store } from "./store.ts";
 
@@ -29,13 +30,63 @@ export function reviewerGrader(check: PersonCheck, reviewer: string): GraderReco
   };
 }
 
-/** What a person answers, apart from who answers and when: the check, the outputs, the context. */
+/**
+ * What a person answers, apart from who answers and when: the check, the outputs, the context.
+ * The outputs are sorted, so a pick shown in any order is one item. A single output sorts to
+ * itself, so a pass or fail or scale item's key is as before picks.
+ */
 export function itemKey(verdict: Pick<VerdictRecord, "check" | "outputs" | "context">): Hash {
   return hashJson({
     check: verdict.check,
-    outputs: [...verdict.outputs],
+    outputs: [...verdict.outputs].sort(),
     context: verdict.context,
   });
+}
+
+/**
+ * One slot of a pick check: the outputs of its variants for one case and trial number. Null
+ * when a variant has no finished trial there yet. `identical` when every variant wrote the
+ * same output, which needs no person: it counts as "the same".
+ */
+export interface PickSlot {
+  /** Each shown variant's output for the stage, in the check's variant order; null for none. */
+  readonly outputs: readonly (Hash | null)[];
+  /** The different outputs, sorted: what a person is shown, in a shuffled order. */
+  readonly distinct: readonly Hash[];
+  readonly identical: boolean;
+  readonly item: Hash;
+}
+
+export function pickSlot(
+  check: PersonCheck,
+  outputs: readonly (Hash | null)[],
+  context: Hash | null,
+): PickSlot {
+  const distinct = [...new Set(outputs.filter((output): output is Hash => output !== null))].sort();
+  return {
+    outputs,
+    distinct,
+    identical: distinct.length === 1 && outputs.every((output) => output !== null),
+    item: itemKey({ check: check.key, outputs: distinct, context }),
+  };
+}
+
+/**
+ * A pick from one variant's side: yes when its output was picked, no when another was, the
+ * same when the person said so or every output was identical, and unknown when they could not
+ * say. In a claim, left picked is left yes and right no, a difference of +1; right picked is
+ * -1; the same is half and half on both, 0.
+ */
+export function pickFromSide(own: Hash, verdict: VerdictRecord): VerdictValue {
+  const value = verdict.value;
+  if (value.type === "pick") {
+    return verdict.outputs[value.index] === own ? { type: "yes" } : { type: "no" };
+  }
+  return value.type === "same"
+    ? { type: "same" }
+    : value.type === "unknown"
+      ? value
+      : { type: "unknown", reason: "not a pick answer" };
 }
 
 /**

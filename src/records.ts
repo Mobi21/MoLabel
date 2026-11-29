@@ -106,7 +106,9 @@ export type VerdictValue =
   | { readonly type: "no" }
   | { readonly type: "unknown"; readonly reason: string }
   | { readonly type: "score"; readonly score: number }
-  | { readonly type: "pick"; readonly index: number };
+  | { readonly type: "pick"; readonly index: number }
+  /** A pick where the outputs shown are equally good, or identical. Added in PR11. */
+  | { readonly type: "same" };
 
 /** One grader's answer to one check about one or more outputs. */
 export interface VerdictRecord {

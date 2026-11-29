@@ -27,6 +27,7 @@ export function reviewPage(nonce: string): string {
   button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; margin-right: 6px; }
   textarea { width: 100%; min-height: 56px; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--box); color: var(--fg); }
+  .options { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
   .previous { color: var(--accent); font-size: 14px; min-height: 1.5em; }
   .message { color: var(--muted); }
 </style>
@@ -36,8 +37,8 @@ export function reviewPage(nonce: string): string {
   <header><span>MoLabel review</span><span id="left"></span></header>
   <section id="item" hidden>
     <h1 id="question"></h1>
-    <div class="label">Output</div>
-    <pre id="output"></pre>
+    <div id="single"><div class="label">Output</div><pre id="output"></pre></div>
+    <div id="options" class="options"></div>
     <div id="key-box" hidden><div class="label">Reference answer</div><pre id="key"></pre></div>
     <div class="previous" id="previous"></div>
     <div class="keys" id="keys"></div>
@@ -91,14 +92,33 @@ function show(state) {
   $("done").hidden = current !== null;
   if (current === null) { $("close").focus(); return; }
   $("question").textContent = current.question;
-  $("output").textContent = current.output;
+  const pick = current.options !== null;
+  $("single").hidden = pick;
+  $("output").textContent = pick ? "" : current.output;
+  const options = $("options");
+  options.replaceChildren();
+  if (pick) {
+    for (const option of current.options) {
+      const box = document.createElement("div");
+      const label = document.createElement("div");
+      label.className = "label";
+      label.textContent = "Output " + option.label;
+      const text = document.createElement("pre");
+      text.textContent = option.text;
+      box.append(label, text);
+      options.append(box);
+    }
+  }
   $("key-box").hidden = current.key === null;
   $("key").textContent = current.key === null ? "" : current.key;
   $("note").value = current.previous === null ? "" : (current.previous.note || "");
   $("previous").textContent = current.previous === null ? "" : "Answered before: " + current.previous.answer + ". A new answer replaces it.";
   const keys = $("keys");
   keys.replaceChildren();
-  if (current.scale === null) {
+  if (pick) {
+    current.options.forEach((option, index) => keys.append(key(option.label + " is better", option.label.toLowerCase(), index)));
+    keys.append(key("the same", "=", "same"));
+  } else if (current.scale === null) {
     keys.append(key("pass", "y", "yes"), key("fail", "n", "no"));
   } else {
     for (let score = current.scale.min; score <= current.scale.max; score += 1) {
@@ -140,7 +160,12 @@ document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "u") { back_(); return; }
   if (current === null) return;
+  const pick = current.options !== null;
+  const letter = pick ? current.options.findIndex((option) => option.label.toLowerCase() === event.key) : -1;
   if (event.key === "s") send("skip");
+  else if (pick && letter !== -1) send(letter);
+  else if (pick && event.key === "=") send("same");
+  else if (pick) return;
   else if (current.scale === null && event.key === "y") send("yes");
   else if (current.scale === null && event.key === "n") send("no");
   else if (current.scale !== null && /^[0-9]$/.test(event.key)) {
