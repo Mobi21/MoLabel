@@ -50,6 +50,8 @@ When `next` is null, the fix is an edit, not a command:
 - **weak**: a better or worse with only 5 to 8 effective groups. Report it as weak.
 - **interim**: trials or grading are not finished. It is not an answer.
 
+A claim on a pick check reads the same way: people picked its left variant's output over its right one more often (better), less often (worse), or the data cannot tell.
+
 The report also counts final results for the same comparison. Each one after the first is another look, and MoLabel does not correct for repeated looks. If the count is above 1, say so beside the result.
 
 Report what the tool says, in its words. Never report "better" or "worse" when it says cannot tell, weak or interim: say "cannot tell" and give the reason, and say what would settle it, such as more cases.
