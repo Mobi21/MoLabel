@@ -1,7 +1,7 @@
 {
   "name": "molabel",
   "version": "0.0.0",
-  "description": "DRAFT. Tells you whether a change to your agent system made it better.",
+  "description": "Tells you whether a change to your agent system made it better.",
   "license": "Apache-2.0",
   "type": "module",
   "private": true,
