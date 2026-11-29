@@ -291,6 +291,10 @@ export interface GateResult {
 
 /** Whether one claim's decision fails the gate. */
 export function gateFails(decision: ClaimDecision, strict: boolean): boolean {
+  // Every slot left out as not applying is a final "cannot tell": the evaluation completed.
+  if (decision.state === "nothing applies") {
+    return false;
+  }
   if (decision.state !== "decided") {
     return strict;
   }

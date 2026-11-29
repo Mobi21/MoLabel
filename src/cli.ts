@@ -427,7 +427,7 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
 function gradeText(summary: GradeSummary, config: Config): string {
   const lines = [
     `Checks: ${config.checks.length === 0 ? "none configured" : config.checks.map((check) => check.name).join(", ")}`,
-    `Graded ${summary.graded} checks on trials: ${summary.yes} yes, ${summary.no} no, ${summary.unknown} unknown, in ${summary.verdicts} new verdicts. ${summary.alreadyStored} were graded already.`,
+    `Graded ${summary.graded} checks on trials: ${summary.yes} yes, ${summary.no} no, ${summary.unknown} unknown${summary.scored === undefined ? "" : `, ${summary.scored} scored`}${summary.notApplicable === undefined ? "" : `, ${summary.notApplicable} not applying`}, in ${summary.verdicts} new verdicts. ${summary.alreadyStored} were graded already.`,
   ];
   if (config.measurements !== null) {
     lines.push(

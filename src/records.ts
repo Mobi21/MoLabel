@@ -108,7 +108,9 @@ export type VerdictValue =
   | { readonly type: "score"; readonly score: number }
   | { readonly type: "pick"; readonly index: number }
   /** A pick where the outputs shown are equally good, or identical. */
-  | { readonly type: "same" };
+  | { readonly type: "same" }
+  /** The check does not apply to this output, so a comparison leaves its slot out. */
+  | { readonly type: "na" };
 
 /** One grader's answer to one check about one or more outputs. */
 export interface VerdictRecord {

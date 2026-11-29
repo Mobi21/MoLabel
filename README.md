@@ -128,7 +128,9 @@ type = "equals"   # or "contains", "json", "command"
 key = true        # compare with the case's key, or give a fixed value = "..."
 ```
 
-A check that cannot run, because its command crashed or timed out or the stage is missing, gives "unknown", never "no". The report shows the pass rate with unknowns left out, and the rate if every unknown were a fail and if every unknown were a pass. A `command` check answers by writing `yes` or `no` to the file named by `MOLABEL_ANSWER_FILE` and exiting 0. Any other ending is "unknown": a nonzero exit, a crash, a timeout, or no answer written. So a check script that throws is never read as "no". Editing a check command's script does not regrade, because MoLabel sees only the command line; rename the check to regrade it.
+A check that cannot run, because its command crashed or timed out or the stage is missing, gives "unknown", never "no". The report shows the pass rate with unknowns left out, and the rate if every unknown were a fail and if every unknown were a pass. A `command` check answers by writing to the file named by `MOLABEL_ANSWER_FILE` and exiting 0. It writes `yes` or `no`; or a number from 0 to 1, a score that counts as that share of a pass, such as `0.75` for three of four expected points; or `na` when the check does not apply to this output. Any other ending is "unknown": a nonzero exit, a crash, a timeout, no answer written, or an answer that is none of these, such as a number above 1. So a check script that throws is never read as "no". Editing a check command's script does not regrade, because MoLabel sees only the command line; rename the check to regrade it.
+
+A slot whose check answered `na` on either variant is left out of that claim's comparison: it is neither missing nor unknown, so it counts toward neither the 10% rule nor the unknown rule. The report says per check how many slots were left out, and its pass rates leave them out. If the check applies to no slot at all, the claim is "cannot tell" and says so.
 
 Claims go in `[claims.<name>]` tables with `text`, `measure` (a check name), `left` and `right` (variant names), and optionally `improve_by` and `regress_by`. If you edit them after a run has started, the report says so in its first line.
 
@@ -136,7 +138,7 @@ For each claim the report says one of these, with left minus right in points of 
 
 - **better**: the whole interval is above `improve_by` (default 0).
 - **worse**: the whole interval is below minus `regress_by` (default 0). `molabel report` then exits with code 3.
-- **cannot tell**, with the reason beside it: the interval spans both ("the interval includes no difference"), more than 10% of the planned results are missing ("incomplete"), there are fewer than 5 effective groups of cases ("too few cases"), the answer depends on the verdicts that are unknown ("too many unknown verdicts"), or the check's judge has not passed its check ("the judge is not checked").
+- **cannot tell**, with the reason beside it: the interval spans both ("the interval includes no difference"), more than 10% of the planned results are missing ("incomplete"), there are fewer than 5 effective groups of cases ("too few cases"), the answer depends on the verdicts that are unknown ("too many unknown verdicts"), the check's judge has not passed its check ("the judge is not checked"), or the check does not apply to any slot ("the check does not apply to any of its slots").
 - **interim**: trials or grading are not finished, so it does not say better or worse yet.
 
 A result from 5 to 8 effective groups is marked "weak" and does not set exit code 3. The 95% level holds for one planned look only, so each claim shows how many final results its comparison has had. Cases that are related should share a `family`, and families that are not independent should share a `group`: the interval treats groups as independent. The exact rule and its measured coverage are in [docs/DESIGN.md](docs/DESIGN.md#the-decision).
@@ -247,9 +249,10 @@ npm run check:status
 npm run check:init
 npm run check:review
 npm run check:pick
+npm run check:score
 npm run perf:store
 npm run perf:run
-npm run perf:report
+npm run perf:report      # -- 2400 for 24,000 verdicts
 npm run perf:worktree
 npm run perf:doctor
 npm run perf:grade

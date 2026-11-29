@@ -48,7 +48,7 @@ export interface FamilyDifference {
  * exact sum however many values there are. A plain running sum of 18 copies of -0.1 is off in
  * its last place, which is enough to move a bound across a threshold of the same size.
  */
-function sumOf(values: Iterable<number>): number {
+export function sumOf(values: Iterable<number>): number {
   let sum = 0;
   let carry = 0;
   for (const value of values) {
