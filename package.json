@@ -38,7 +38,9 @@
     "check:init": "node scripts/init-test.mjs",
     "perf:init": "node scripts/perf-init.mjs",
     "check:review": "node scripts/review-test.mjs",
-    "perf:review": "node scripts/perf-review.mjs"
+    "perf:review": "node scripts/perf-review.mjs",
+    "check:pick": "node scripts/pick-test.mjs",
+    "perf:pick": "node scripts/perf-pick.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

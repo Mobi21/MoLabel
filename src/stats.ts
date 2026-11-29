@@ -565,5 +565,10 @@ export function wilson(successes: number, trials: number, z = Z_95): Bounds | nu
   const half =
     (z / (1 + z2 / trials)) *
     Math.sqrt((share * (1 - share)) / trials + z2 / (4 * trials * trials));
-  return { estimate: share, low: Math.max(0, centre - half), high: Math.min(1, centre + half) };
+  // At 0 of n and n of n the bound is exactly 0 or 1; rounding would leave it a hair inside.
+  return {
+    estimate: share,
+    low: successes === 0 ? 0 : Math.max(0, centre - half),
+    high: successes === trials ? 1 : Math.min(1, centre + half),
+  };
 }
