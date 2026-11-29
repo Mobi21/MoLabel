@@ -170,10 +170,9 @@ function loadWith(extra: string): Promise<Config> {
   );
 }
 
-test("a config with no checks gives exactly the plan PR2 saved", async () => {
+test("a config with no checks gives its pinned plan", async () => {
   const config = await loadWith("");
-  // Pinned from the code before checks existed. A change here means a plan saved by an
-  // earlier run would no longer be found.
+  // Pinned. A change here means a saved plan would no longer be found.
   assert.equal(
     makePlan(config, [], { heldOut: false, discarded: new Set() }).key,
     "f21de005921b4b7549967171184bbb9fa004ceeeb0827db9381d0497ee7d38d0",

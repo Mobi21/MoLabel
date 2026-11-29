@@ -33,7 +33,7 @@ export function reviewerGrader(check: PersonCheck, reviewer: string): GraderReco
 /**
  * What a person answers, apart from who answers and when: the check, the outputs, the context.
  * The outputs are sorted, so a pick shown in any order is one item. A single output sorts to
- * itself, so a pass or fail or scale item's key is as before picks.
+ * itself.
  */
 export function itemKey(verdict: Pick<VerdictRecord, "check" | "outputs" | "context">): Hash {
   return hashJson({

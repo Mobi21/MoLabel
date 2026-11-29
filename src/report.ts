@@ -571,12 +571,10 @@ export function makeReport(
     // this grader.
     const comparison = (record: DecisionRecord): boolean =>
       record.check === check.key && record.left === left.key && record.right === right.key;
-    // A look stored before looks named their trials' evaluation ran under runner protocol 1.
-    const legacyEvaluation = evaluationHash(saved.record.evaluation, 1);
     const thisLook = (record: DecisionRecord): boolean =>
       record.plan === saved.key &&
       record.grader === check.graderKey &&
-      (record.evaluation ?? legacyEvaluation) === plan.evaluation &&
+      record.evaluation === plan.evaluation &&
       comparison(record);
     // A finished plan's look is decided from its stored evidence when there is some, so every
     // claim on this comparison reads one look, whatever order the claims come in.
