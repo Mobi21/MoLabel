@@ -112,6 +112,9 @@ function shownAnswer(verdict: VerdictRecord): string {
   if (value.type === "same") {
     return "the same";
   }
+  if (value.type === "na") {
+    return "does not apply";
+  }
   return value.type === "score"
     ? String(value.score)
     : value.type === "unknown"

@@ -38,6 +38,7 @@ function answerOf(value: VerdictValue): string | number | null {
     case "same":
       return "same";
     case "unknown":
+    case "na":
       return null;
   }
 }

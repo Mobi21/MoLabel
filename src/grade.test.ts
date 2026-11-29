@@ -240,9 +240,9 @@ command = ["molabel-no-such-command-3f9"]
         fail: "no",
         crash: "unknown: the check command exited with code 3",
         "exit-1": "unknown: the check command exited with code 1",
-        silent: "unknown: the check command exited 0 without writing yes or no to its answer file",
+        silent: "unknown: the check command exited 0 without writing an answer to its answer file",
         maybe:
-          'unknown: the check command wrote "maybe" to its answer file, where yes or no was expected',
+          'unknown: the check command wrote "maybe" to its answer file, where yes, no, na or a number from 0 to 1 was expected',
         hang: "unknown: the check command timed out after 1 s",
         "no-key-given": "no",
       });

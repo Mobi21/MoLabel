@@ -31,7 +31,7 @@ When `next` is null, the fix is an edit, not a command:
 
 - `no-config`: run `molabel init`.
 - `config-error`: the message names the line in `molabel.toml`. Fix that line. A placeholder from init shows up here until you replace it.
-- `no-checks`: add a `[checks.<name>]` table with `stage`, `type` (`equals`, `contains`, `json` or `command`) and `key = true` or a `value`.
+- `no-checks`: add a `[checks.<name>]` table with `stage`, `type` (`equals`, `contains`, `json` or `command`) and `key = true` or a `value`. A `command` check writes `yes`, `no`, a score from 0 to 1 (such as the share of expected points an answer covers), or `na` when the check does not apply to that output, to the file `MOLABEL_ANSWER_FILE` names. Use `na` only for outputs the check is not about, never to drop outputs that fail.
 - `no-claims`: add a `[claims.<name>]` table with `text`, `measure` (a check name), `left` and `right` (variant names).
 - `judge-no-known`: the judged check needs `known = "file.jsonl"`: items of `{"output": "...", "answer": "yes"}` or `"no"`, at least 5 of each answer by default, written to match what the check asks. Make them honest, including hard items.
 - `judge-failed`: the judge did not get enough known-answer items right. Change its route, model or question in `molabel.toml`. Do not edit the items to make it pass.
@@ -46,7 +46,7 @@ When `next` is null, the fix is an edit, not a command:
 
 - **better**: the left variant is better, and the whole 95% interval is above `improve_by`.
 - **worse**: the left variant is worse, and the whole interval is below minus `regress_by`.
-- **cannot tell**: no answer, for the reason given. "the interval includes no difference" means the data does not show a difference either way. "incomplete" means more than 10% of the results are missing. "too few cases" means fewer than 5 effective groups. "too many unknown verdicts" means the answer depends on checks that could not be made. "the judge is not checked" means the judge has not passed `molabel calibrate`.
+- **cannot tell**: no answer, for the reason given. "the interval includes no difference" means the data does not show a difference either way. "incomplete" means more than 10% of the results are missing. "too few cases" means fewer than 5 effective groups. "too many unknown verdicts" means the answer depends on checks that could not be made. "the judge is not checked" means the judge has not passed `molabel calibrate`. "the check does not apply to any of its slots" means every check command answered `na`.
 - **weak**: a better or worse with only 5 to 8 effective groups. Report it as weak.
 - **interim**: trials or grading are not finished. It is not an answer.
 

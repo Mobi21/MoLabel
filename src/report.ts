@@ -43,6 +43,8 @@ export interface Rates {
   readonly yes: number;
   readonly no: number;
   readonly unknown: number;
+  /** Slots whose check does not apply, left out of every rate. Present only when there are some. */
+  readonly notApplicable?: number;
   /** Yes over yes and no. Null when every verdict is unknown or none is stored. */
   readonly passRate: number | null;
   /** Unknown over all verdicts. */
@@ -62,8 +64,11 @@ export function rates(
   let yes = 0;
   let no = 0;
   let unknown = 0;
+  let notApplicable = 0;
   for (const value of values) {
-    if (value.type === "score" && scale !== null) {
+    if (value.type === "na") {
+      notApplicable += 1;
+    } else if (value.type === "score" && scale !== null) {
       const share = scaleShare(value.score, scale);
       yes += share;
       no += 1 - share;
@@ -81,11 +86,12 @@ export function rates(
   const all = yes + no + unknown;
   const share = (part: number, whole: number): number | null => (whole === 0 ? null : part / whole);
   return {
-    slots,
+    slots: slots - notApplicable,
     graded: all,
     yes,
     no,
     unknown,
+    ...(notApplicable === 0 ? {} : { notApplicable }),
     passRate: share(yes, yes + no),
     unknownShare: share(unknown, all),
     ifUnknownFail: share(yes, all),
@@ -100,6 +106,8 @@ export function rates(
  */
 export type ClaimDecision =
   | { readonly state: "no plan" }
+  /** Every slot of the claim's check was left out, because the check does not apply to it. */
+  | { readonly state: "nothing applies"; readonly leftOut: number }
   /** The claim is measured by a person check, and people = "none" skips every person check. */
   | { readonly state: "skipped" }
   /** The claim is measured by a judge that has not passed its check, so its verdicts do not count. */
@@ -201,9 +209,12 @@ export interface Report {
   }[];
 }
 
-/** The scale of a person check that is answered on one, or null. */
+/**
+ * The scale a check's scores are on: a person check's own scale, or null when it has none; for
+ * a code check, 0 to 1, since a check command writes its score as a share already.
+ */
 function scaleOf(check: Check): { readonly min: number; readonly max: number } | null {
-  return check.test.type === "person" ? check.test.scale : null;
+  return check.test.type === "person" ? check.test.scale : { min: 0, max: 1 };
 }
 
 /**
@@ -533,15 +544,22 @@ export function makeReport(
     // A person check's claim is final only once a person has answered its slots too.
     const finished = planFinished && (forPerson.get(check.name) ?? 0) === 0;
     let expected = 0;
+    let leftOut = 0;
     const slots: PairedSlot[] = [];
     const evaluations = { left: new Set<Hash>(), right: new Set<Hash>() };
     for (const slot of saved.record.slots) {
       if (slot.check !== check.key) {
         continue;
       }
-      expected += 1;
       const a = lookup(left, slot, check);
       const b = lookup(right, slot, check);
+      // A slot the check does not apply to on either side is left out: it is neither missing
+      // nor unknown, so it is not expected at all.
+      if (a?.value?.type === "na" || b?.value?.type === "na") {
+        leftOut += 1;
+        continue;
+      }
+      expected += 1;
       if (a?.value == null || b?.value == null) {
         continue;
       }
@@ -557,6 +575,9 @@ export function makeReport(
         left: sideCounts(a.value, scaleOf(check)),
         right: sideCounts(b.value, scaleOf(check)),
       });
+    }
+    if (expected === 0 && leftOut > 0) {
+      return { state: "nothing applies", leftOut };
     }
     const difference = evaluationDifference(
       { variant: left.name, evaluations: evaluations.left },
@@ -719,6 +740,9 @@ export function claimHeadline(claim: ClaimEntry, report: Report): string {
   if (decision.state === "refused") {
     return `refused: ${decision.difference}.`;
   }
+  if (decision.state === "nothing applies") {
+    return `cannot tell: the check does not apply to any of its ${decision.leftOut} slots, so there is nothing to compare.`;
+  }
   if (decision.state === "skipped") {
     return 'skipped: its check is for a person, and people = "none".';
   }
@@ -863,6 +887,12 @@ export function reportText(
         ]),
       ]),
     );
+    const leftOut = check.variants.reduce((sum, row) => sum + (row.notApplicable ?? 0), 0);
+    if (leftOut > 0) {
+      lines.push(
+        `  ${leftOut} slots are left out because the check does not apply to them; a score counts as that share of a pass.`,
+      );
+    }
     ungraded += check.variants.reduce((sum, row) => sum + row.slots - row.graded, 0);
   }
   for (const pick of report.picks) {

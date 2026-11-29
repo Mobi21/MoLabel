@@ -69,6 +69,20 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
 }
 
 const unknown = (reason: string): VerdictValue => ({ type: "unknown", reason });
+
+/** Which count of grade's summary a verdict adds to. */
+function countOf(value: VerdictValue): "yes" | "no" | "unknown" | "score" | "na" {
+  switch (value.type) {
+    case "yes":
+    case "no":
+    case "unknown":
+    case "score":
+    case "na":
+      return value.type;
+    default:
+      return "unknown";
+  }
+}
 const yesNo = (pass: boolean): VerdictValue => ({ type: pass ? "yes" : "no" });
 
 function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
@@ -79,23 +93,34 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   }
 }
 
+/** A plain decimal number, with no sign, exponent or other text. */
+const DECIMAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+
 /**
- * Reads what a check command wrote to its answer file: `yes` or `no`, with whitespace at
- * either end ignored. Anything else, or no file, is unknown.
+ * Reads what a check command wrote to its answer file, with whitespace at either end ignored:
+ * `yes`, `no`, `na` when the check does not apply to this output, or a number from 0 to 1,
+ * stored as a score that counts as that share of a yes. Anything else, a number outside 0 to 1,
+ * or no file, is unknown.
  */
 function readAnswer(file: string): VerdictValue {
   let text: string;
   try {
     text = readFileSync(file, "utf8").trim();
   } catch {
-    return unknown("the check command exited 0 without writing yes or no to its answer file");
+    return unknown("the check command exited 0 without writing an answer to its answer file");
   }
-  if (text === "yes" || text === "no") {
+  if (text === "yes" || text === "no" || text === "na") {
     return { type: text };
   }
   const shown = text.length > 40 ? `${text.slice(0, 40)}...` : text;
+  if (DECIMAL.test(text)) {
+    const score = Number(text);
+    return score <= 1
+      ? { type: "score", score }
+      : unknown(`the check command wrote the score ${shown}, which is above 1`);
+  }
   return unknown(
-    `the check command wrote ${JSON.stringify(shown)} to its answer file, where yes or no was expected`,
+    `the check command wrote ${JSON.stringify(shown)} to its answer file, where yes, no, na or a number from 0 to 1 was expected`,
   );
 }
 
@@ -253,6 +278,10 @@ export interface GradeSummary {
   readonly yes: number;
   readonly no: number;
   readonly unknown: number;
+  /** Checks answered with a score from 0 to 1. Present only when there are some. */
+  readonly scored?: number;
+  /** Checks whose command said they do not apply. Present only when there are some. */
+  readonly notApplicable?: number;
   /**
    * Verdict records this call stored. Fewer than `graded` when trials with the same output
    * and key share a verdict.
@@ -384,7 +413,16 @@ export async function grade(
     string,
     { check: JudgeCheck; items: { wanted: Wanted; item: JudgeItem }[] }
   >();
-  const counts = { yes: 0, no: 0, unknown: 0, verdicts: 0, alreadyStored: 0, measurements: 0 };
+  const counts = {
+    yes: 0,
+    no: 0,
+    unknown: 0,
+    score: 0,
+    na: 0,
+    verdicts: 0,
+    alreadyStored: 0,
+    measurements: 0,
+  };
   const problems: string[] = [];
   const work: { wanted: Wanted[]; measurements: MeasurementRecord[] }[] = [];
   // Trials with the same output and key want the same verdict. It is answered once, and
@@ -454,7 +492,7 @@ export async function grade(
       store.commit({ records: [...verdicts, ...item.measurements] });
       for (const verdict of verdicts) {
         const answered = queued.get(keyOf(verdict)) ?? 1;
-        counts[verdict.value.type as "yes" | "no" | "unknown"] += answered;
+        counts[countOf(verdict.value)] += answered;
       }
       counts.verdicts += verdicts.length;
       counts.measurements += item.measurements.length;
@@ -478,7 +516,7 @@ export async function grade(
   const tally = (verdicts: readonly VerdictRecord[]): void => {
     for (const verdict of verdicts) {
       const answered = queued.get(keyOf(verdict)) ?? 1;
-      counts[verdict.value.type as "yes" | "no" | "unknown"] += answered;
+      counts[countOf(verdict.value)] += answered;
     }
     counts.verdicts += verdicts.length;
   };
@@ -534,8 +572,15 @@ export async function grade(
     Array.from({ length: Math.min(config.concurrency, batches.length) }, judgeWorker),
   );
   return {
-    graded: counts.yes + counts.no + counts.unknown,
-    ...counts,
+    graded: counts.yes + counts.no + counts.unknown + counts.score + counts.na,
+    yes: counts.yes,
+    no: counts.no,
+    unknown: counts.unknown,
+    ...(counts.score === 0 ? {} : { scored: counts.score }),
+    ...(counts.na === 0 ? {} : { notApplicable: counts.na }),
+    verdicts: counts.verdicts,
+    alreadyStored: counts.alreadyStored,
+    measurements: counts.measurements,
     problems,
     judges,
     limit,

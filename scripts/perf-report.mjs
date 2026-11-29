@@ -16,7 +16,8 @@ import { evaluationHash, hashText, keyOf } from "../dist/records.js";
 import { Store } from "../dist/store.js";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
-const CASES = 1000;
+// The number of cases, 1,000 by default: `npm run perf:report -- 2400` gives 24,000 verdicts.
+const CASES = Number(process.argv[2] ?? 1000);
 const CHECKS = 5;
 const RUNS = 10;
 
