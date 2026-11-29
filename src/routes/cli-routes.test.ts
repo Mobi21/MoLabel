@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { claudeLogin, claudeRoute } from "./claude-cli.ts";
@@ -132,14 +132,19 @@ for (const cli of CLIS) {
       const plan = command[2] as string;
       const { writeFileSync } = await import("node:fs");
       writeFileSync(plan, JSON.stringify([{ when: cli.ask, hangWithChild: pidFile }]));
+      // The stub must start node, read its input and spawn its child before the timeout, or
+      // there is no child to check. Under a loaded test run that start once took over 1.5 s, so
+      // the limit leaves room for it.
+      const limit = 5_000;
       const startedAt = Date.now();
       const answer = await cli.make(settings(cli.type, command, cli.model)).ask(PROMPT, {
-        timeoutMs: 1_500,
+        timeoutMs: limit,
       });
       const took = Date.now() - startedAt;
       assert.equal(failure(answer).kind, "timeout");
       // The limit, plus the time the Windows helper may take to end the tree.
-      assert.ok(took < 1_500 + 8_000, `took ${took} ms`);
+      assert.ok(took < limit + 8_000, `took ${took} ms`);
+      assert.ok(existsSync(pidFile), `the stub did not reach its hang within ${limit} ms`);
       const child = Number(readFileSync(pidFile, "utf8"));
       assert.equal(await ended(child, 10_000), true, `process ${child} is still running`);
     });
