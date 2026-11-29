@@ -35,3 +35,4 @@ jobs:
       - run: npm run check:status
       - run: npm run check:init
       - run: npm run check:review
+      - run: npm run check:pick

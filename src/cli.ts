@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   type Claim,
   CONFIG_FILE,
@@ -12,6 +12,7 @@ import {
   type Variant,
 } from "./config.ts";
 import { cachedDoctor, doctor, doctorText, routesToCheck } from "./doctor.ts";
+import { goldLines, goldText } from "./gold.ts";
 import { type GradeSummary, grade, usageTotals } from "./grade.ts";
 import { InitRefused, init, initText } from "./init.ts";
 import {
@@ -24,6 +25,7 @@ import {
   statusText,
 } from "./judge.ts";
 import { LockedError, type RunLock, StoreFolderError, takeRunLock } from "./lock.ts";
+import { isPerson } from "./person.ts";
 import { discardedTrials, makePlan, type Plan } from "./plan.ts";
 import {
   type DiscardRecord,
@@ -98,6 +100,7 @@ export const VALUE_FLAGS: Record<string, readonly string[]> = {
   compare: ["--variant"],
   export: ["--out"],
   review: ["--reviewer", "--seed", "--limit"],
+  gold: ["--check", "--out"],
 };
 
 /** Where `grade` notes the usage limit it stopped at, until a grade ends without one. */
@@ -142,6 +145,7 @@ const USAGE = `Usage: molabel [--version] [--help]
        molabel calibrate [--json]
        molabel init [--json]
        molabel review [--reviewer <name>] [--seed <n>] [--limit <n>] [--open]
+       molabel gold [--check <name>] [--out <file>]
        molabel status [--json]
        molabel gate [--strict] [--json]
        molabel export [--markdown] [--out <file>]
@@ -159,6 +163,8 @@ const USAGE = `Usage: molabel [--version] [--help]
                   file if none is found; never overwrites; asks nothing
   review          serve a local page where a person answers the person checks, from the
                   keyboard; prints its address; --open also opens it in a browser
+  gold            write the settled answers of each person check to gold/<check>.jsonl,
+                  for git; a pass or fail gold file can be a judge's known items
   status          what blocks a final decision, each with the command to run next;
                   exits 5 while something blocks
   gate            exit 3 when a claim's final result is worse; --strict also exits 6
@@ -187,6 +193,7 @@ export const FLAGS: Record<string, ReadonlySet<string>> = {
   gate: new Set(["--strict", "--json"]),
   export: new Set(["--markdown"]),
   review: new Set(["--open"]),
+  gold: new Set(),
 };
 
 function packageVersion(): string {
@@ -591,6 +598,44 @@ function readLimit(project: string): LimitMark | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Writes each person check's settled answers to a gold file. Reads only the store, writes only
+ * those files, and writes the same bytes when nothing new was answered.
+ */
+function goldCommand(values: ReadonlyMap<string, string>, options: CliOptions): CliResult {
+  const project = options.cwd;
+  const { config } = loadProject(project);
+  const name = values.get("--check");
+  const people = config.checks
+    .filter(isPerson)
+    .filter((check) => name === undefined || check.name === name);
+  if (people.length === 0) {
+    return usageError(
+      name === undefined ? "no check is for a person" : `${name} is not a person check`,
+    );
+  }
+  const out = values.get("--out");
+  if (out !== undefined && people.length > 1) {
+    return usageError("--out writes one file; name its check with --check");
+  }
+  const lines: string[] = [];
+  withStoredRecords(project, (store) => {
+    for (const check of people) {
+      const gold = store === null ? [] : goldLines(config, store, check);
+      const file =
+        out === undefined
+          ? join(project, "gold", `${check.name}.jsonl`)
+          : isAbsolute(out)
+            ? out
+            : join(project, out);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, goldText(gold));
+      lines.push(`Wrote ${gold.length} settled answers of check ${check.name} to ${file}.`);
+    }
+  });
+  return { exitCode: EXIT_OK, stdout: `${lines.join("\n")}\n`, stderr: "" };
 }
 
 /** Who is reviewing: --reviewer, else MOLABEL_REVIEWER, else the system user name. */
@@ -1276,6 +1321,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   try {
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);
+    }
+    if (first === "gold") {
+      return goldCommand(values, options);
     }
     if (first === "review") {
       return await reviewCommand(values, flags, options);

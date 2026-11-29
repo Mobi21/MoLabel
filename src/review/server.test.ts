@@ -140,7 +140,7 @@ test("outputs with script tags are data, the page inserts text only, and no vari
     assert.equal(ids.length, 9);
     const outputs = responses
       .map((response) => (JSON.parse(response.body) as QueueState).item?.output)
-      .filter((output) => output !== undefined);
+      .filter((output): output is string => typeof output === "string");
     assert.ok(outputs.some((output) => output.includes("<script>alert(1)</script>")));
     assert.ok(outputs.some((output) => output.includes("</script><b>bold</b>")));
     const config = loadConfig(directory);

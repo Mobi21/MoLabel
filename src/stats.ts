@@ -546,3 +546,29 @@ export function decideFrom(evidence: Evidence, settings: Settings): Decision {
 export function decide(input: DecisionInput): Decision {
   return decideFrom(gatherEvidence(input.expected, input.slots), input);
 }
+
+/** The normal quantile for a two-sided 95% interval. */
+const Z_95 = 1.959963984540054;
+
+/**
+ * The 95% Wilson score interval for `successes` out of `trials`, as shares. It stays inside 0
+ * to 1 and is sound at 0 of n and n of n, where the plain normal interval collapses. Null for
+ * no trials.
+ */
+export function wilson(successes: number, trials: number, z = Z_95): Bounds | null {
+  if (trials === 0) {
+    return null;
+  }
+  const share = successes / trials;
+  const z2 = z * z;
+  const centre = (share + z2 / (2 * trials)) / (1 + z2 / trials);
+  const half =
+    (z / (1 + z2 / trials)) *
+    Math.sqrt((share * (1 - share)) / trials + z2 / (4 * trials * trials));
+  // At 0 of n and n of n the bound is exactly 0 or 1; rounding would leave it a hair inside.
+  return {
+    estimate: share,
+    low: successes === 0 ? 0 : Math.max(0, centre - half),
+    high: successes === trials ? 1 : Math.min(1, centre + half),
+  };
+}

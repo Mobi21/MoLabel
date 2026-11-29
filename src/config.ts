@@ -105,8 +105,9 @@ const JUDGE_KEYS = new Set([
   "known",
   "known_pass",
   "known_min",
+  "agrees_with",
 ]);
-const PERSON_KEYS = new Set(["by", "stage", "key", "question", "answer", "min", "max"]);
+const PERSON_KEYS = new Set(["by", "stage", "key", "question", "answer", "min", "max", "variants"]);
 const DEFAULT_PASS: PassRule = { share: 0.9, minPerAnswer: 5 };
 /** The settings each type of check takes, besides `stage`, `type` and `key`. */
 type CodeTest = Exclude<CheckTest, JudgeTest | PersonTest>;
@@ -148,8 +149,10 @@ export interface PersonTest {
   readonly type: "person";
   readonly key: boolean;
   readonly question: string;
-  readonly answer: "pass_fail" | "scale";
+  readonly answer: "pass_fail" | "scale" | "pick";
   readonly scale: { readonly min: number; readonly max: number } | null;
+  /** For a pick: the variants whose outputs are shown side by side, by name. */
+  readonly variants: readonly string[] | null;
 }
 
 /** How molabel asks a person and reads the answer. Part of every person check's grader. */
@@ -172,6 +175,11 @@ export interface JudgeTest {
   /** The known-answer items file, as an absolute path, or null when none is named. */
   readonly known: string | null;
   readonly pass: PassRule;
+  /**
+   * A pass or fail person check on the same stage that this judge should agree with. The report
+   * says how often it does. It does not change the judge's answers, so it is not in its identity.
+   */
+  readonly agreesWith: string | null;
 }
 
 /** Compares with the key, or with a fixed value: never both, never neither. */
@@ -477,13 +485,51 @@ export function loadConfig(project: string): Config {
     fail("people", 'people must be "none" or "optional"');
   }
   const routes = parseRoutes(root.routes, project, fail);
-  const checks = parseChecks(root.checks, stages, routes, project, fail);
+  const checks = parseChecks(
+    root.checks,
+    stages,
+    routes,
+    project,
+    variants.map((variant) => variant.name),
+    fail,
+  );
+  for (const check of checks) {
+    if (check.test.type !== "judge" || check.test.agreesWith === null) {
+      continue;
+    }
+    const other = checks.find((entry) => entry.name === (check.test as JudgeTest).agreesWith);
+    if (
+      other === undefined ||
+      other.test.type !== "person" ||
+      other.test.answer !== "pass_fail" ||
+      other.stage !== check.stage
+    ) {
+      fail(
+        `checks.${check.name}.agrees_with`,
+        "agrees_with must name a pass or fail person check on the same stage",
+      );
+    }
+  }
   const claims = parseClaims(
     root.claims,
     new Set(checks.map((check) => check.name)),
     new Set(variants.map((variant) => variant.name)),
     fail,
   );
+  for (const claim of claims.claims) {
+    const check = checks.find((entry) => entry.name === claim.record.measure);
+    const shown = check?.test.type === "person" ? check.test.variants : null;
+    if (shown !== null && shown !== undefined) {
+      for (const side of [claim.record.left, claim.record.right]) {
+        if (!shown.includes(side)) {
+          fail(
+            `claims.${claim.name}`,
+            `${side} is not one of the variants pick check ${claim.record.measure} shows`,
+          );
+        }
+      }
+    }
+  }
 
   const measurements = root.measurements ?? null;
   if (
@@ -621,6 +667,7 @@ function parseChecks(
   stages: readonly string[],
   routes: readonly RouteSettings[],
   project: string,
+  variantNames: readonly string[],
   fail: Fail,
 ): Check[] {
   return tablesOf(value, "checks", fail).map(([name, table]) => {
@@ -628,7 +675,7 @@ function parseChecks(
     const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
     const by = table.by ?? "code";
     if (by === "person") {
-      return parsePersonCheck(name, table, stages, fail);
+      return parsePersonCheck(name, table, stages, variantNames, fail);
     }
     if (by === "judge") {
       return parseJudgeCheck(name, table, stages, routes, project, fail);
@@ -803,7 +850,12 @@ function parseJudgeCheck(
       fail,
     ),
   };
+  const agreesWith = table.agrees_with;
+  if (agreesWith !== undefined && (typeof agreesWith !== "string" || agreesWith === "")) {
+    fail(at("agrees_with"), "agrees_with must name a person check");
+  }
   const test: JudgeTest = {
+    agreesWith: typeof agreesWith === "string" ? agreesWith : null,
     type: "judge",
     key: table.key === true,
     route,
@@ -854,6 +906,7 @@ function parsePersonCheck(
   name: string,
   table: TomlTable,
   stages: readonly string[],
+  variantNames: readonly string[],
   fail: Fail,
 ): Check {
   const path = `checks.${name}`;
@@ -875,8 +928,24 @@ function parsePersonCheck(
     fail(at("key"), "key must be true or false");
   }
   const answer = table.answer ?? "pass_fail";
-  if (answer !== "pass_fail" && answer !== "scale") {
-    fail(at("answer"), 'answer must be "pass_fail" or "scale"');
+  if (answer !== "pass_fail" && answer !== "scale" && answer !== "pick") {
+    fail(at("answer"), 'answer must be "pass_fail", "scale" or "pick"');
+  }
+  let variants: string[] | null = null;
+  if (answer === "pick") {
+    variants =
+      table.variants === undefined
+        ? [...variantNames]
+        : stringList(table.variants, (detail) => fail(at("variants"), detail), "variants");
+    const unknownName = variants.find((variant) => !variantNames.includes(variant));
+    if (unknownName !== undefined) {
+      fail(at("variants"), `variants names ${unknownName}, which is not a [variants.<name>] table`);
+    }
+    if (new Set(variants).size !== variants.length || variants.length < 2 || variants.length > 9) {
+      fail(at("variants"), "a pick shows 2 to 9 different variants side by side");
+    }
+  } else if (table.variants !== undefined) {
+    fail(at("variants"), 'variants is for answer = "pick"');
   }
   let scale: PersonTest["scale"] = null;
   if (answer === "scale") {
@@ -905,8 +974,20 @@ function parsePersonCheck(
   } else if (table.min !== undefined || table.max !== undefined) {
     fail(at(table.min !== undefined ? "min" : "max"), 'min and max are for answer = "scale"');
   }
-  const test: PersonTest = { type: "person", key: table.key === true, question, answer, scale };
-  const spec = { stage, key: test.key, question, answer, scale } as Json;
+  const test: PersonTest = {
+    type: "person",
+    key: table.key === true,
+    question,
+    answer,
+    scale,
+    variants,
+  };
+  // A pass or fail or scale check's spec is as before picks, so its keys do not move.
+  const spec = (
+    variants === null
+      ? { stage, key: test.key, question, answer, scale }
+      : { stage, key: test.key, question, answer, scale, variants }
+  ) as Json;
   const record: CheckRecord = {
     v: RECORD_VERSION,
     kind: "check",

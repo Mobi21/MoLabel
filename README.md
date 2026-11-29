@@ -66,6 +66,8 @@ molabel export             every stored record as JSON Lines; --out <file> write
 molabel export --markdown  the report as Markdown for a pull request
 molabel review             serve the local page where a person answers the person checks
 molabel review --open      also open it in the browser; --reviewer <name>, --seed <n>, --limit <n>
+molabel gold               write each person check's settled answers to gold/<check>.jsonl
+molabel gold --check <name>  one check only; --out <file> writes it elsewhere
 molabel calibrate          check each AI judge on known-answer items before its verdicts count
 molabel calibrate --json   the same facts as JSON
 molabel doctor             find the model routes on this machine and test each one
@@ -185,12 +187,18 @@ A check can be answered by a person:
 by = "person"
 stage = "answer"
 question = "Would you send this reply to a customer?"
-answer = "pass_fail"            # or "scale", with min and max from 0 to 9
+answer = "pass_fail"            # or "scale" with min and max from 0 to 9, or "pick"
 ```
 
 `molabel review` serves a page on this machine only and prints its address; open it in a browser (`--open` does that for you). It shows one output at a time, blind, in a shuffled order that mixes the variants. Keys: `y` pass, `n` fail, or a digit on a scale; `s` if you cannot say; `u` to go back one and change it; and a note field. It shows how many are left, and stops when you close it, after `--limit <n>` answers, or on Ctrl+C. `--reviewer <name>` names you (default: `MOLABEL_REVIEWER`, then your user name), and `--seed <n>` fixes the order. `molabel status` asks for `molabel review` while a person check has unanswered items.
 
 A person's answers count as they are, with no judge check. A score on a scale counts as (score - min) / (max - min), from 0 to 1, and the report says so. A changed answer is stored as a new revision, and the latest is the one read. Identical outputs from two variants are shown once, and the answer counts for both.
+
+A person can also compare variants directly. With `answer = "pick"` (and `variants = [...]`, all of them by default), the page shows a slot's outputs side by side, labelled A, B and on in a shuffled order, and the person picks the better one with `a`, `b`, ...; `=` says they are the same. The order shown is stored with each pick. A slot where the variants wrote the same output counts as the same with no person asked. A claim on a pick check counts each slot +1 when its left variant was picked, -1 when its right was, and 0 for the same, and is decided by the same rule as any other claim. The report also shows how often each position was picked, so a habit of picking A shows.
+
+A judged check can name the person check it should agree with, `agrees_with = "<check>"`, and the report then says how often the judge matches the person on the same outputs, with a 95% Wilson interval, and each kind of disagreement.
+
+`molabel gold` writes each person check's settled answers (the latest answer to each item, leaving out "cannot say") to `gold/<check>.jsonl`, one line per item, in the same bytes every time. Commit it. A pass or fail gold file works as a judge's `known` file, to test a judge on people's answers.
 
 The page never receives a variant's name or id, a route, a trial number or a file path. List words to hide in `mask = ["word", ...]` at the top of `molabel.toml`. An output's content can still give its variant away: MoLabel only makes sure it does not say.
 
@@ -241,6 +249,7 @@ npm run check:judge
 npm run check:status
 npm run check:init
 npm run check:review
+npm run check:pick
 npm run perf:report
 npm run perf:worktree
 npm run perf:doctor
@@ -248,4 +257,5 @@ npm run perf:grade
 npm run perf:status
 npm run perf:init
 npm run perf:review
+npm run perf:pick
 ```
