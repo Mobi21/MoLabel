@@ -118,7 +118,7 @@ const CHECK_SETTINGS: Record<CodeTest["type"], readonly string[]> = {
   command: ["command", "timeout"],
 };
 const CLAIM_KEYS = new Set(["text", "measure", "left", "right", "improve_by", "regress_by"]);
-const CASE_FIELDS = new Set(["id", "input", "key", "family", "group", "heldOut"]);
+const CASE_FIELDS = new Set(["id", "input", "key", "family", "group", "heldOut", "stages"]);
 
 export interface Variant {
   readonly name: string;
@@ -133,6 +133,8 @@ export interface Case {
   readonly input: string;
   /** The expected answer. Never given to the run command. */
   readonly expected: string | null;
+  /** The stages this case has, in declared order: every declared stage unless it names some. */
+  readonly stages: readonly string[];
 }
 
 /**
@@ -285,7 +287,12 @@ function positiveInteger(
  * `key`, `family`, `group` and `heldOut`. Family defaults to the id and group to the
  * family. A family in two groups is refused.
  */
-export function parseCases(text: string, file: string, heldOutIds: ReadonlySet<string>): Case[] {
+export function parseCases(
+  text: string,
+  file: string,
+  heldOutIds: ReadonlySet<string>,
+  declared: readonly string[],
+): Case[] {
   const cases: Case[] = [];
   const idLines = new Map<string, number>();
   const familyGroups = new Map<string, { group: string; line: number }>();
@@ -330,6 +337,38 @@ export function parseCases(text: string, file: string, heldOutIds: ReadonlySet<s
     if (fields.heldOut !== undefined && typeof fields.heldOut !== "boolean") {
       fail("heldOut must be true or false");
     }
+    let own: string[] | null = null;
+    if (fields.stages !== undefined) {
+      const list = fields.stages;
+      if (
+        !Array.isArray(list) ||
+        list.length === 0 ||
+        list.some((stage) => typeof stage !== "string")
+      ) {
+        fail("stages must be a non-empty list of declared stage names");
+      }
+      const names = list as string[];
+      const unknownStage = names.find((stage) => !declared.includes(stage));
+      if (unknownStage !== undefined) {
+        fail(
+          `stages names ${unknownStage}, which is not a declared stage; declared: ${declared.join(", ")}`,
+        );
+      }
+      if (new Set(names).size !== names.length) {
+        fail("stages names a stage twice");
+      }
+      if (
+        names.some(
+          (stage, at) =>
+            at > 0 && declared.indexOf(stage) < declared.indexOf(names[at - 1] as string),
+        )
+      ) {
+        fail(
+          `stages must be in declared order: ${declared.filter((stage) => names.includes(stage)).join(", ")}`,
+        );
+      }
+      own = names;
+    }
     const earlier = idLines.get(id);
     if (earlier !== undefined) {
       fail(`case ${id} is already defined on line ${earlier}`);
@@ -352,8 +391,9 @@ export function parseCases(text: string, file: string, heldOutIds: ReadonlySet<s
       heldOut: fields.heldOut === true || heldOutIds.has(id),
       input: hashText(input),
       key: expected === null ? null : hashText(expected),
+      ...(own === null ? {} : { stages: own }),
     };
-    cases.push({ record, key: keyOf(record), input, expected });
+    cases.push({ record, key: keyOf(record), input, expected, stages: own ?? declared });
   }
   return cases;
 }
@@ -469,7 +509,7 @@ export function loadConfig(project: string): Config {
   } catch {
     fail("cases", `cannot read the cases file ${casesFile}`);
   }
-  const cases = parseCases(casesText, casesFile, heldOutIds);
+  const cases = parseCases(casesText, casesFile, heldOutIds, stages);
   if (cases.length === 0) {
     fail("cases", `${casesFile} holds no cases`);
   }

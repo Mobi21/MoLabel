@@ -225,7 +225,8 @@ function starter(found: Detected, casesFile: string): { text: string; marks: Mar
         ),
     "",
     "# One JSON object per line: id and input, and optionally key (the right answer, never",
-    "# shown to run), family and group (related cases share them).",
+    "# shown to run), family and group (related cases share them), and stages, the",
+    "# declared stages this case has when it has only some.",
     found.cases === null
       ? guess(
           "cases",

@@ -335,6 +335,11 @@ export function makeReport(
     if (testCase === undefined || trial === undefined) {
       return null;
     }
+    // A check on a stage this case does not have does not apply, whoever would answer it, so no
+    // grade or person is waited for.
+    if (!testCase.stages.includes(check.stage)) {
+      return { trial, case: testCase, value: { type: "na" } };
+    }
     if (isPerson(check) && check.test.answer === "pick") {
       return pickLookup(check, variant, slot, trial, testCase);
     }

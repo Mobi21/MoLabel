@@ -114,7 +114,7 @@ export function makePlan(
     for (let n = 1; n <= config.trials; n += 1) {
       const family = entry.record.family;
       if (config.checks.length === 0) {
-        for (const stage of config.stages) {
+        for (const stage of entry.stages) {
           slots.push({ family, case: entry.key, n, stage, check: null });
         }
       }
