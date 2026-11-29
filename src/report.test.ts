@@ -501,27 +501,3 @@ test("a look made under another grader is counted, and its evidence is not read"
     assert.deepEqual(after.interval, before.interval);
   });
 });
-
-test("a look stored before looks named their evaluation is still this plan's look", async () => {
-  await withProject(wideProject(10), async (directory) => {
-    await cli(directory, "run", "--go");
-    await cli(directory, "grade");
-    const config = loadConfig(directory);
-    const store = new Store(join(directory, ".molabel"));
-    try {
-      const [look] = makeReport(config, store, { heldOut: false }).toRecord;
-      assert.ok(look);
-      assert.equal(look.evaluation, evaluationHash({ ...config.evaluation }));
-      // Stored as PR4 stored it, with no evaluation.
-      const { evaluation: _, ...before } = look;
-      store.commit({ records: [before] });
-      const report = makeReport(config, store, { heldOut: false });
-      assert.deepEqual(report.toRecord, [], "the old look is read, not stored again");
-      const decision = report.claims.list[0]?.decision;
-      assert.ok(decision?.state === "decided");
-      assert.deepEqual([decision.result, decision.finals, decision.recorded], ["worse", 1, true]);
-    } finally {
-      store.close();
-    }
-  });
-});

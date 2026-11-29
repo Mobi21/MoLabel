@@ -137,7 +137,7 @@ test("a trial's evaluation hash names the runner protocol, the command and the s
     evaluationHash(settings),
     "a87875d3bb53da1fbf3994529140f07435ae232226a9e35082283b541622e0df",
   );
-  // A trial stored before the protocol was part of the hash does not count.
+  // The runner protocol is part of the hash.
   assert.notEqual(
     evaluationHash(settings),
     hashJson({ run: settings.run, stages: settings.stages }),
@@ -176,25 +176,9 @@ test("a look by a changed grader is a different decision record", () => {
   assert.notEqual(keyOf({ ...decision, grader: "9".repeat(64) }), keyOf(decision));
 });
 
-test("a look names the trial evaluation it was made under, and an older look keeps its key", () => {
-  const decision = SAMPLES.find((sample) => sample.kind === "decision");
-  assert.ok(decision?.kind === "decision");
-  assert.notEqual(keyOf({ ...decision, evaluation: "9".repeat(64) }), keyOf(decision));
-  const { evaluation: _, ...before } = decision;
-  // The key the sample had before looks named their evaluation, pinned in PR4.
-  assert.equal(keyOf(before), "ea44116fffd5eacc288a1503cc2ce18009742fd4a80733202f751da6c12691e6");
-});
-
 test("a discard is named by its trial alone", () => {
   const discard = SAMPLES.find((sample) => sample.kind === "discard");
   assert.ok(discard?.kind === "discard");
   assert.equal(keyOf({ ...discard, reason: "another reason" }), keyOf(discard));
   assert.notEqual(keyOf({ ...discard, trial: "9".repeat(64) }), keyOf(discard));
-});
-
-test("the evaluation hash under runner protocol 1 is the one stored before PR5", () => {
-  const plan = SAMPLES.find((sample) => sample.kind === "plan");
-  assert.ok(plan?.kind === "plan");
-  assert.equal(evaluationHash(plan.evaluation, 1), evaluationHash(plan.evaluation));
-  assert.notEqual(evaluationHash(plan.evaluation, 2), evaluationHash(plan.evaluation));
 });

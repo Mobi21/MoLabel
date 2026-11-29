@@ -4,7 +4,7 @@
 // verdicts that differ between the two sizes, the share right at each size, and the input
 // tokens per check. It costs real subscription usage, so run it by hand:
 //
-//   npm run build && node scripts/judge-live.mjs [model]
+//   npm run build && npm run live:judge [-- model]
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

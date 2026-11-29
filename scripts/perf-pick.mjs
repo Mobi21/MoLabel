@@ -1,7 +1,7 @@
 // Perf probe for picks: the time the server takes to answer GET /api/next on a queue of 1,000
 // pick items, the median of 100 requests. The store holds 1,000 cases on 2 variants whose
 // outputs all differ, so 1,000 picks of two outputs each, and the requests run one after
-// another against one session. PR10's probe of single items is npm run perf:review.
+// another against one session. The probe of single items is npm run perf:review.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

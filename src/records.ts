@@ -107,7 +107,7 @@ export type VerdictValue =
   | { readonly type: "unknown"; readonly reason: string }
   | { readonly type: "score"; readonly score: number }
   | { readonly type: "pick"; readonly index: number }
-  /** A pick where the outputs shown are equally good, or identical. Added in PR11. */
+  /** A pick where the outputs shown are equally good, or identical. */
   | { readonly type: "same" };
 
 /** One grader's answer to one check about one or more outputs. */
@@ -125,8 +125,8 @@ export interface VerdictRecord {
   /**
    * A person's later answer to the same item: 2 for the first correction, and so on. The key
    * leaves out the value, so a correction needs a key of its own; the highest revision is the
-   * one read. Absent on every other verdict, and on a person's first answer, so those keys are
-   * as before the field. Added in PR10.
+   * one read. Absent on every other verdict and on a person's first answer, and then left out
+   * of the key.
    */
   readonly revision?: number;
 }
@@ -139,8 +139,8 @@ export interface MeasurementRecord {
   readonly name: string;
   readonly value: number;
   /**
-   * The stage a project measurement was read from. Absent on molabel's own measurements, and
-   * on project measurements stored before this field was added, whose stage is not known.
+   * The stage a project measurement was read from. Absent on molabel's own measurements, so
+   * their keys name only the trial and the measurement.
    */
   readonly stage?: string;
 }
@@ -203,8 +203,7 @@ export interface PlanRecord {
 /**
  * One `run --go` that started: the plan it set out to do, the evaluation hash its trials run
  * under, and the hash of the claims in force. The earliest run under an evaluation hash fixes
- * the claims that results under it are read against. Added after the first version of the
- * store; records written before it still load.
+ * the claims that results under it are read against.
  */
 export interface RunRecord {
   readonly v: number;
@@ -220,8 +219,7 @@ export interface RunRecord {
  * look per comparison however many claims read it, and the first report that reaches it
  * stores it. It holds no claim's outcome: each claim decides from `evidence` with its own
  * `improve_by` and `regress_by`. Later reports count these records to say how many final
- * results a comparison has had. Added after the first version of the store; records written
- * before it still load.
+ * results a comparison has had.
  */
 export interface DecisionRecord {
   readonly v: number;
@@ -239,9 +237,9 @@ export interface DecisionRecord {
   readonly right: Hash;
   /**
    * The trial evaluation hash the look's trials ran under, so trials rerun under a new runner
-   * protocol make a new look. Absent on looks stored before PR5, which ran under protocol 1.
+   * protocol make a new look.
    */
-  readonly evaluation?: Hash;
+  readonly evaluation: Hash;
   /**
    * The slot counts, the group sizes, whether every verdict is unknown, and the estimate and
    * 95% interval of left minus right as a share: with unknowns as 0.5, and counted against
@@ -254,7 +252,6 @@ export interface DecisionRecord {
  * A trial that must not count, such as one that ran while the working tree changed under it.
  * The store is append-only, so the trial stays stored and this record sets it aside: it is
  * never graded, reported or reused, and a rerun of its slot takes the next attempt number.
- * Added in PR5; stores written before it still load.
  */
 export interface DiscardRecord {
   readonly v: number;
@@ -267,7 +264,7 @@ export interface DiscardRecord {
 /**
  * One judge check: a judge's answers to a project's known-answer items, and whether they met
  * the pass rule. Keyed by the judge's grader, the items file and the rule, so a changed judge,
- * item or rule needs a check of its own. Added in PR7; stores written before it still load.
+ * item or rule needs a check of its own.
  */
 export interface CalibrationRecord {
   readonly v: number;
@@ -285,7 +282,7 @@ export interface CalibrationRecord {
 
 /**
  * One call to a judge's route and what it used, as the route reports it: null where it does
- * not. Added in PR7; stores written before it still load.
+ * not.
  */
 export interface UsageRecord {
   readonly v: number;
@@ -303,7 +300,7 @@ export interface UsageRecord {
 
 /**
  * One `molabel review` session: who reviewed and the seed its queue was shuffled with, so the
- * order shown can be replayed. Added in PR10; stores written before it still load.
+ * order shown can be replayed.
  */
 export interface ReviewRecord {
   readonly v: number;
@@ -426,7 +423,7 @@ function identityOf(record: AnyRecord): Json {
       return record.revision === undefined ? item : { ...item, revision: record.revision };
     }
     case "measurement":
-      // Without a stage the identity is as before the field, so those keys do not move.
+      // molabel's own measurements have no stage, and their identity leaves it out.
       return record.stage === undefined
         ? { trial: record.trial, name: record.name }
         : { trial: record.trial, name: record.name, stage: record.stage };
@@ -449,8 +446,7 @@ function identityOf(record: AnyRecord): Json {
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
     case "decision": {
-      // The evidence is left out: a finished plan gives one look per comparison. Without an
-      // evaluation the identity is as before the field, so those keys do not move.
+      // The evidence is left out: a finished plan gives one look per comparison.
       const look = {
         plan: record.plan,
         check: record.check,
@@ -458,7 +454,7 @@ function identityOf(record: AnyRecord): Json {
         left: record.left,
         right: record.right,
       };
-      return record.evaluation === undefined ? look : { ...look, evaluation: record.evaluation };
+      return { ...look, evaluation: record.evaluation };
     }
     case "discard":
       return { trial: record.trial };
@@ -483,8 +479,8 @@ export const RUNNER_PROTOCOL = 1;
  * because a trial already names its own case and a check only grades. So adding a case runs
  * that case alone, and adding or rewording a check reruns nothing.
  */
-export function evaluationHash(settings: EvaluationSettings, protocol = RUNNER_PROTOCOL): Hash {
-  return hashJson({ protocol, run: settings.run, stages: settings.stages });
+export function evaluationHash(settings: EvaluationSettings): Hash {
+  return hashJson({ protocol: RUNNER_PROTOCOL, run: settings.run, stages: settings.stages });
 }
 
 export function keyOf(record: AnyRecord): Hash {

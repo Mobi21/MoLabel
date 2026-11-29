@@ -982,7 +982,7 @@ function parsePersonCheck(
     scale,
     variants,
   };
-  // A pass or fail or scale check's spec is as before picks, so its keys do not move.
+  // Only a pick's spec names variants.
   const spec = (
     variants === null
       ? { stage, key: test.key, question, answer, scale }

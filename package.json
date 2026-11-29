@@ -40,7 +40,8 @@
     "check:review": "node scripts/review-test.mjs",
     "perf:review": "node scripts/perf-review.mjs",
     "check:pick": "node scripts/pick-test.mjs",
-    "perf:pick": "node scripts/perf-pick.mjs"
+    "perf:pick": "node scripts/perf-pick.mjs",
+    "live:judge": "node scripts/judge-live.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
