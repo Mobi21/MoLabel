@@ -398,6 +398,22 @@ export function parseCases(
   return cases;
 }
 
+/**
+ * Whether a check applies to a case: the case has the check's stage. It depends on the case
+ * alone, never on a trial or an output, so it is the same before, during and after a run.
+ */
+export function checkApplies(check: Pick<Check, "stage">, testCase: Pick<Case, "stages">): boolean {
+  return testCase.stages.includes(check.stage);
+}
+
+/** Whether a check applies to at least one of `cases`. A check that applies to none needs nothing. */
+export function appliesToAny(
+  check: Pick<Check, "stage">,
+  cases: readonly Pick<Case, "stages">[],
+): boolean {
+  return cases.some((testCase) => checkApplies(check, testCase));
+}
+
 /** Reads `molabel.toml` and the cases it names from a project folder. */
 export function loadConfig(project: string): Config {
   const file = CONFIG_FILE;

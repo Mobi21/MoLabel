@@ -1,4 +1,12 @@
-import { type Case, type Check, type Config, OWN_MEASUREMENT, type Variant } from "./config.ts";
+import {
+  appliesToAny,
+  type Case,
+  type Check,
+  type Config,
+  checkApplies,
+  OWN_MEASUREMENT,
+  type Variant,
+} from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
 import { isJudge, judgeStatus, statusText } from "./judge.ts";
 import {
@@ -187,7 +195,12 @@ export interface Report {
     readonly name: string;
     readonly stage: string;
     /** How a judged check's judge was checked, or null for a code check. */
-    readonly judge: { readonly passed: boolean; readonly status: string } | null;
+    readonly judge: {
+      readonly passed: boolean;
+      /** Whether the check applies to any planned case, so its judge must pass its check. */
+      readonly needed: boolean;
+      readonly status: string;
+    } | null;
     /** For a person check, how it is answered, or that it is skipped. Null otherwise. */
     readonly person: string | null;
     readonly variants: readonly ({ readonly variant: string } & Rates)[];
@@ -329,16 +342,19 @@ export function makeReport(
     variant: Variant,
     slot: PlanSlot,
     check: Check,
-  ): { trial: Stored<"trial">; case: Case; value: VerdictValue | null } | null {
+  ): { trial: Stored<"trial"> | null; case: Case; value: VerdictValue | null } | null {
     const testCase = cases.get(slot.case);
-    const trial = finished.get(trialSlot(variant.key, slot.case, slot.n));
-    if (testCase === undefined || trial === undefined) {
+    if (testCase === undefined) {
       return null;
     }
-    // A check on a stage this case does not have does not apply, whoever would answer it, so no
-    // grade or person is waited for.
-    if (!testCase.stages.includes(check.stage)) {
-      return { trial, case: testCase, value: { type: "na" } };
+    // Whether the check applies comes from the case alone: a slot on a stage the case does not
+    // have is left out whatever happened to its trials, even if they used every attempt.
+    if (!checkApplies(check, testCase)) {
+      return { trial: null, case: testCase, value: { type: "na" } };
+    }
+    const trial = finished.get(trialSlot(variant.key, slot.case, slot.n));
+    if (trial === undefined) {
+      return null;
     }
     if (isPerson(check) && check.test.answer === "pick") {
       return pickLookup(check, variant, slot, trial, testCase);
@@ -413,10 +429,20 @@ export function makeReport(
   const skipped = (check: Check): boolean => isPerson(check) && config.people === "none";
 
   // A judge that has not passed its check is not asked, so its slots do not hold the plan up.
+  // A judge whose check applies to no planned case judges nothing, so it needs no check.
   const judgeOf = new Map(
     config.checks.filter(isJudge).map((check) => {
+      if (!appliesToAny(check, plan.cases)) {
+        return [
+          check.name,
+          { passed: true, needed: false, status: "judge not needed: its check applies to no case" },
+        ];
+      }
       const status = judgeStatus(check, store);
-      return [check.name, { passed: status.state === "passed", status: statusText(status) }];
+      return [
+        check.name,
+        { passed: status.state === "passed", needed: true, status: statusText(status) },
+      ];
     }),
   );
   let ungraded = 0;
@@ -586,8 +612,12 @@ export function makeReport(
       if (a?.value == null || b?.value == null) {
         continue;
       }
-      evaluations.left.add(a.trial.record.evaluation);
-      evaluations.right.add(b.trial.record.evaluation);
+      if (a.trial !== null) {
+        evaluations.left.add(a.trial.record.evaluation);
+      }
+      if (b.trial !== null) {
+        evaluations.right.add(b.trial.record.evaluation);
+      }
       slots.push({
         group: a.case.record.group,
         family: slot.family,

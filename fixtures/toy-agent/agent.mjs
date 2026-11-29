@@ -50,8 +50,11 @@ function addWithoutCarry(x, y) {
 
 const answer = settings.carry ? a + b : addWithoutCarry(a, b);
 const carries = settings.carry ? Number(addWithoutCarry(a, b) !== a + b) : 0;
-writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), String(answer));
-// A case that lists its own stages may leave the usage stage out.
-if (JSON.parse(process.env.MOLABEL_STAGES ?? '["usage"]').includes("usage")) {
+// Only the stages this case has: every declared stage unless the case lists its own.
+const stages = JSON.parse(process.env.MOLABEL_STAGES ?? '["answer", "usage"]');
+if (stages.includes("answer")) {
+  writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), String(answer));
+}
+if (stages.includes("usage")) {
   writeFileSync(join(process.env.MOLABEL_OUTPUT, "usage"), JSON.stringify({ carries }));
 }

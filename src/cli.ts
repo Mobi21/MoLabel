@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
+  appliesToAny,
   type Claim,
   CONFIG_FILE,
   type Config,
@@ -477,7 +478,17 @@ async function calibrateCommand(
 ): Promise<CliResult> {
   const project = options.cwd;
   const { config } = loadProject(project);
-  const judges = config.checks.filter(isJudge);
+  const configured = config.checks.filter(isJudge);
+  // A judge whose check applies to no case judges nothing, so it is not checked either.
+  const judges = configured.filter((check) => appliesToAny(check, config.cases));
+  const unneeded = configured.filter((check) => !judges.includes(check));
+  if (configured.length > 0 && judges.length === 0) {
+    return {
+      exitCode: EXIT_OK,
+      stdout: `${unneeded.map((check) => `Check ${check.name}: judge not needed: its check applies to no case.`).join("\n")}\n`,
+      stderr: "",
+    };
+  }
   if (judges.length === 0) {
     return {
       exitCode: EXIT_OK,

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { EXIT_OK, runCli } from "./cli.ts";
 import { loadConfig, parseCases } from "./config.ts";
 import { withProject } from "./project.test-data.ts";
@@ -209,7 +211,6 @@ test("editing a case's stages runs its trials again instead of reusing them", as
         group: entry.record.group,
       }),
     );
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(join(directory, "cases.jsonl"), lines.join("\n"));
     // Cases c1 and c2 now have every stage: new cases, 2 trials each to run. c0 is unchanged.
     assert.match((await runCli(["run"], { cwd: directory })).stdout, /4 to run/);
@@ -239,4 +240,101 @@ test("a person check never shows an item from a case without its stage, and stat
     );
     assert.match(person?.message ?? "", /^2 slots of a person check/);
   });
+});
+
+/** One answer-only case with a claim on the detail check, and an agent that may always fail. */
+function answerOnly(options: { failing?: boolean; judge?: boolean } = {}): Record<string, string> {
+  const files = unevenFiles(1);
+  files["cases.jsonl"] = JSON.stringify({ id: "c0", input: "0", stages: ["answer"] });
+  if (options.failing) {
+    files["agent.mjs"] = "process.exit(1);\n";
+  }
+  if (options.judge) {
+    files["molabel.toml"] = (files["molabel.toml"] as string).replace(
+      `[checks.detail-right]\nstage = "detail"\ntype = "command"\ncommand = ${JSON.stringify([process.execPath, "{project}/check.mjs", "{project}/runs"])}`,
+      '[routes.judge]\ntype = "fake"\nscript = "judge.json"\n[checks.detail-right]\nby = "judge"\nstage = "detail"\nroute = "judge"\nquestion = "Is the detail right?"\nknown = "known.jsonl"',
+    );
+    files["judge.json"] = JSON.stringify({ replies: [{ error: "no judge should be asked" }] });
+    files["known.jsonl"] = '{"output": "x", "answer": "yes"}\n';
+  }
+  return files;
+}
+
+test("a stage the case lacks is left out even when every attempt failed, and stays interim while retries remain", async () => {
+  await withProject(answerOnly({ failing: true }), async (directory) => {
+    const claimOf = async () =>
+      JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout).claims.list[0]
+        .decision;
+    // One attempt of three: the trials can still be retried, so nothing is final yet.
+    await runCli(["run", "--go"], { cwd: directory });
+    assert.equal((await claimOf()).result, "interim");
+    const early = JSON.parse(
+      (await runCli(["gate", "--strict", "--json"], { cwd: directory })).stdout,
+    );
+    assert.equal(early.claims[0].fails, true);
+    await runCli(["run", "--go"], { cwd: directory });
+    await runCli(["run", "--go"], { cwd: directory });
+    // Every attempt used: the detail slot is still left out, not missing, so the strict gate
+    // does not fail its claim. (The answer claim is truly incomplete: its trials all failed.)
+    assert.deepEqual(await claimOf(), { state: "nothing applies", leftOut: 1 });
+    const gated = JSON.parse(
+      (await runCli(["gate", "--strict", "--json"], { cwd: directory })).stdout,
+    );
+    const fails = Object.fromEntries(
+      gated.claims.map((claim: { name: string; fails: boolean }) => [claim.name, claim.fails]),
+    );
+    assert.deepEqual(fails, { "careful-details": false, "careful-answers": true });
+    const status = JSON.parse((await runCli(["status", "--json"], { cwd: directory })).stdout);
+    assert.equal(status.final, true);
+    assert.match(status.notes.join(" "), /2 trials used all their attempts/);
+  });
+});
+
+test("a judge whose check applies to no case needs no check, and nothing asks for one", async () => {
+  await withProject(answerOnly({ judge: true }), async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    const graded = JSON.parse((await runCli(["grade", "--json"], { cwd: directory })).stdout);
+    assert.deepEqual(graded.judges, [
+      {
+        check: "detail-right",
+        status: "judge not needed: its check applies to no case",
+        refused: false,
+      },
+    ]);
+    assert.equal(graded.usage.calls, 0);
+    const calibrated = await runCli(["calibrate"], { cwd: directory });
+    assert.equal(calibrated.exitCode, EXIT_OK);
+    assert.match(
+      calibrated.stdout,
+      /Check detail-right: judge not needed: its check applies to no case\./,
+    );
+    const report = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    assert.deepEqual(report.claims.list[0].decision, { state: "nothing applies", leftOut: 1 });
+    const status = JSON.parse((await runCli(["status", "--json"], { cwd: directory })).stdout);
+    assert.equal(status.final, true, JSON.stringify(status.blockers));
+    assert.equal((await runCli(["gate", "--strict"], { cwd: directory })).exitCode, EXIT_OK);
+  });
+});
+
+test("the toy agent writes only the stages its case has", async () => {
+  const fixture = fileURLToPath(new URL("../fixtures/toy-agent", import.meta.url));
+  const directory = join(mkdtempSync(join(tmpdir(), "molabel-toy-")), "toy-agent");
+  cpSync(fixture, directory, { recursive: true });
+  try {
+    const lines = readFileSync(join(directory, "cases.jsonl"), "utf8")
+      .split("\n")
+      .filter((line) => line !== "");
+    const first = JSON.parse(lines[0] as string);
+    writeFileSync(
+      join(directory, "cases.jsonl"),
+      [
+        JSON.stringify({ ...first, stages: ["usage"] }),
+        JSON.stringify({ ...first, id: "only-answer", stages: ["answer"] }),
+      ].join("\n"),
+    );
+    const ran = JSON.parse((await runCli(["run", "--go", "--json"], { cwd: directory })).stdout);
+    assert.deepEqual([ran.ran.complete, ran.ran.failed], [4, 0]);
+  } finally {
+    rmSync(join(directory, ".."), { recursive: true, force: true });
+  }
 });

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  appliesToAny,
   type Case,
   type Check,
   type CommandTest,
@@ -426,6 +427,13 @@ export async function grade(
   // A judge's verdicts count only once that exact judge has passed its check, so an unchecked
   // judge is not asked at all.
   const judges = config.checks.filter(isJudge).map((check) => {
+    if (!appliesToAny(check, config.cases)) {
+      return {
+        check: check.name,
+        status: "judge not needed: its check applies to no case",
+        refused: false,
+      };
+    }
     const status = judgeStatus(check, store);
     return { check: check.name, status: statusText(status), refused: status.state !== "passed" };
   });
