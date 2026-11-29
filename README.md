@@ -1,7 +1,5 @@
 # MoLabel
 
-<!-- DRAFT: wording needs Mobi's approval before it is treated as final. -->
-
 MoLabel tells you whether a change to your agent system made it better, and how sure that answer is.
 
 It runs your project's cases on two or more variants, grades each output with code checks or AI judges, and decides each claim you make about them: better, worse, or cannot tell, with the reason. `molabel compare main` does the same for your working tree against a git ref. No step needs a person, though a check can be marked for one. What is stored and how each step works is in [docs/DESIGN.md](docs/DESIGN.md). An agent can follow [skill/SKILL.md](skill/SKILL.md) to use it.
