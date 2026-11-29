@@ -46,7 +46,7 @@ When `next` is null, the fix is an edit, not a command:
 
 - **better**: the left variant is better, and the whole 95% interval is above `improve_by`.
 - **worse**: the left variant is worse, and the whole interval is below minus `regress_by`.
-- **cannot tell**: no answer, for the reason given. "the interval includes no difference" means the data does not show a difference either way. "incomplete" means more than 10% of the results are missing. "too few cases" means fewer than 5 effective groups. "too many unknown verdicts" means the answer depends on checks that could not be made. "the judge is not checked" means the judge has not passed `molabel calibrate`. "the check does not apply to any of its slots" means every check command answered `na`.
+- **cannot tell**: no answer, for the reason given. "the interval includes no difference" means the data does not show a difference either way. "incomplete" means more than 10% of the results are missing. "too few cases" means fewer than 5 effective groups. "too many unknown verdicts" means the answer depends on checks that could not be made. "the judge is not checked" means the judge has not passed `molabel calibrate`. "the check does not apply to any of its slots" means that in every slot the check command answered `na` for at least one of the two variants, so nothing was left to compare.
 - **weak**: a better or worse with only 5 to 8 effective groups. Report it as weak.
 - **interim**: trials or grading are not finished. It is not an answer.
 

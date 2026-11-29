@@ -45,6 +45,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [left, right] = readFileSync(process.env.MOLABEL_INPUT, "utf8").split("|");
 const side = JSON.parse(process.env.MOLABEL_SETTINGS).side;
+const mine = side === "left" ? left : right;
+// A side whose answer is FAIL is a trial that fails, which leaves it retries to run.
+if (mine === "FAIL") process.exit(1);
 writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), side === "left" ? left : right);
 `;
 const CHECK = `
@@ -93,6 +96,9 @@ test("a check command's answer may be yes, no, na or a score from 0 to 1; anythi
     ".5",
     "1.0",
     "1.5",
+    "1.00000000000000001",
+    "1.000",
+    "0010",
     "-0.2",
     "1e-1",
     "0.5x",
@@ -129,6 +135,10 @@ test("a check command's answer may be yes, no, na or a score from 0 to 1; anythi
         ".5": "score 0.5",
         "1.0": "score 1",
         "1.5": "unknown: the check command wrote the score 1.5, which is above 1",
+        "1.00000000000000001":
+          "unknown: the check command wrote the score 1.00000000000000001, which is above 1",
+        "1.000": "score 1",
+        "0010": "unknown: the check command wrote the score 0010, which is above 1",
         "-0.2":
           'unknown: the check command wrote "-0.2" to its answer file, where yes, no, na or a number from 0 to 1 was expected',
         "1e-1":
@@ -183,7 +193,11 @@ test("a decision on yes, no, scores and slots the check does not apply to, worke
       [7, 4.25, 2.75, undefined],
     );
     const text = (await runCli(["report"], { cwd: directory })).stdout;
-    assert.match(text, /1 slots are left out because the check does not apply to them/);
+    assert.match(
+      text,
+      /The check does not apply to 1 of left's and 0 of right's, which its row leaves out; a claim leaves a slot out when it does not apply on one side or both/,
+    );
+    assert.match(text, /1 slots left out because the check does not apply on one side or both/);
     assert.match(text, /left {3}4\.25\/6\.00|left\s+4\.25\/6/);
   });
 });
@@ -209,5 +223,60 @@ test("when the check applies to no slot, the claim cannot tell and says why, and
     assert.match(exported.stdout, /"value":\{"type":"na"\}/);
     const markdown = await runCli(["export", "--markdown"], { cwd: directory });
     assert.match(markdown.stdout, /cannot tell: the check does not apply/);
+  });
+});
+
+test("a claim whose only slot the check does not apply to stays interim while a trial can still be retried", async () => {
+  // Left answers na; right's trial fails and has attempts left. Nothing is final yet, so the
+  // strict gate must fail with 6, as status says, until the retry has run.
+  await withProject(files(["na|FAIL"]), async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    await runCli(["grade"], { cwd: directory });
+    const status = JSON.parse((await runCli(["status", "--json"], { cwd: directory })).stdout);
+    assert.equal(status.final, false);
+    const report = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    assert.equal(report.claims.list[0].decision.state, "decided");
+    assert.equal(report.claims.list[0].decision.result, "interim");
+    const strict = await runCli(["gate", "--strict"], { cwd: directory });
+    assert.equal(strict.exitCode, 6, strict.stdout);
+    assert.equal((await runCli(["gate"], { cwd: directory })).exitCode, EXIT_OK);
+  });
+});
+
+test("the claim counts each pair left out once, and each variant's row counts its own outputs", async () => {
+  await withProject(files(["na|yes", "no|na", "na|na"]), async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    await runCli(["grade"], { cwd: directory });
+    const report = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    assert.deepEqual(report.claims.list[0].decision, { state: "nothing applies", leftOut: 3 });
+    // Left's own outputs: na, no, na. Right's: yes, na, na.
+    const [left, right] = report.checks[0].variants;
+    assert.deepEqual([left.notApplicable, left.graded, left.slots], [2, 1, 1]);
+    assert.deepEqual([right.notApplicable, right.graded, right.slots], [2, 1, 1]);
+    const text = (await runCli(["report"], { cwd: directory })).stdout;
+    assert.match(text, /does not apply to any of its 3 slots/);
+    assert.match(
+      text,
+      /Each row counts that variant's own outputs\. The check does not apply to 2 of left's and 2 of right's/,
+    );
+    assert.doesNotMatch(text, /4 slots/);
+  });
+});
+
+test("decimal scores count whole verdicts, so a graded report asks for no more grading", async () => {
+  // 0.3 + 0.3 + 0.3 is 0.8999999999999999 as a plain float sum; the counts must stay 3.
+  await withProject(files(["0.3|yes", "0.3|yes", "0.3|yes"]), async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    await runCli(["grade"], { cwd: directory });
+    const report = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    const [left] = report.checks[0].variants;
+    assert.equal(left.graded, 3);
+    assert.equal(left.slots, 3);
+    assert.ok(Math.abs(left.yes - 0.9) < 1e-15, String(left.yes));
+    assert.equal(report.unfinished.ungraded, 0);
+    const text = (await runCli(["report"], { cwd: directory })).stdout;
+    assert.doesNotMatch(text, /slots have no verdict|e-16|9999999/);
+    assert.match(text, /^ {2}left +0\.9\/3 +30\.0%/m);
+    assert.match(text, /3\/3$/m);
   });
 });

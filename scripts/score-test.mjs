@@ -96,10 +96,13 @@ try {
     );
   }
   const text = molabel("report").stdout.split("\n");
-  const left = text.find((line) => line.includes("are left out because the check does not apply"));
+  const left = text.find((line) => line.includes("Each row counts that variant's own outputs"));
   const headline = text.find((line) => line.includes("careful-has-more-right-digits:"));
   if (left === undefined) {
-    fail("the report does not say how many slots are left out");
+    fail("the report does not say how many outputs the check does not apply to");
+  }
+  if (!text[text.indexOf(headline) + 1].includes(`${out} slots left out`)) {
+    fail(`the claim does not say it left out ${out} slots`);
   }
   console.log(`report: ${headline.trim()}`);
   console.log(`        ${text[text.indexOf(headline) + 1].trim()}`);

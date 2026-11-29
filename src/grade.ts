@@ -93,6 +93,20 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   }
 }
 
+/**
+ * Whether a plain decimal is above 1, read from its digits: converting first would round
+ * 1.00000000000000001 down to 1.
+ */
+function aboveOne(text: string): boolean {
+  const [whole = "", fraction = ""] = text.split(".");
+  const digits = whole.replace(/^0+/, "");
+  return (
+    digits.length > 1 ||
+    (digits === "1" && /[1-9]/.test(fraction)) ||
+    (digits !== "" && digits > "1")
+  );
+}
+
 /** A plain decimal number, with no sign, exponent or other text. */
 const DECIMAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
 
@@ -114,10 +128,9 @@ function readAnswer(file: string): VerdictValue {
   }
   const shown = text.length > 40 ? `${text.slice(0, 40)}...` : text;
   if (DECIMAL.test(text)) {
-    const score = Number(text);
-    return score <= 1
-      ? { type: "score", score }
-      : unknown(`the check command wrote the score ${shown}, which is above 1`);
+    return aboveOne(text)
+      ? unknown(`the check command wrote the score ${shown}, which is above 1`)
+      : { type: "score", score: Number(text) };
   }
   return unknown(
     `the check command wrote ${JSON.stringify(shown)} to its answer file, where yes, no, na or a number from 0 to 1 was expected`,

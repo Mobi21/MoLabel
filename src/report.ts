@@ -30,6 +30,7 @@ import {
   MIN_EFFECTIVE_GROUPS,
   type PairedSlot,
   type SideCounts,
+  sumOf,
   WEAK_EFFECTIVE_GROUPS,
   wilson,
 } from "./stats.ts";
@@ -43,7 +44,10 @@ export interface Rates {
   readonly yes: number;
   readonly no: number;
   readonly unknown: number;
-  /** Slots whose check does not apply, left out of every rate. Present only when there are some. */
+  /**
+   * This variant's own outputs the check does not apply to, left out of its rates. Present only
+   * when there are some. A claim leaves a slot out when either variant's output is one.
+   */
   readonly notApplicable?: number;
   /** Yes over yes and no. Null when every verdict is unknown or none is stored. */
   readonly passRate: number | null;
@@ -61,29 +65,41 @@ export function rates(
   slots: number,
   scale: { readonly min: number; readonly max: number } | null = null,
 ): Rates {
-  let yes = 0;
-  let no = 0;
+  // Shares of a yes and a no, summed by the decision's compensated sum; the counts of
+  // verdicts are whole numbers however the shares split.
+  const yesParts: number[] = [];
+  const noParts: number[] = [];
+  let decided = 0;
   let unknown = 0;
   let notApplicable = 0;
   for (const value of values) {
     if (value.type === "na") {
       notApplicable += 1;
-    } else if (value.type === "score" && scale !== null) {
-      const share = scaleShare(value.score, scale);
-      yes += share;
-      no += 1 - share;
-    } else if (value.type === "same") {
-      yes += 0.5;
-      no += 0.5;
-    } else if (value.type === "yes") {
-      yes += 1;
-    } else if (value.type === "no") {
-      no += 1;
-    } else if (value.type === "unknown") {
+      continue;
+    }
+    if (value.type === "unknown") {
       unknown += 1;
+      continue;
+    }
+    const share =
+      value.type === "score" && scale !== null
+        ? scaleShare(value.score, scale)
+        : value.type === "same"
+          ? 0.5
+          : value.type === "yes"
+            ? 1
+            : value.type === "no"
+              ? 0
+              : null;
+    if (share !== null) {
+      decided += 1;
+      yesParts.push(share);
+      noParts.push(1 - share);
     }
   }
-  const all = yes + no + unknown;
+  const yes = sumOf(yesParts);
+  const no = sumOf(noParts);
+  const all = decided + unknown;
   const share = (part: number, whole: number): number | null => (whole === 0 ? null : part / whole);
   return {
     slots: slots - notApplicable,
@@ -92,7 +108,7 @@ export function rates(
     no,
     unknown,
     ...(notApplicable === 0 ? {} : { notApplicable }),
-    passRate: share(yes, yes + no),
+    passRate: share(yes, decided),
     unknownShare: share(unknown, all),
     ifUnknownFail: share(yes, all),
     ifUnknownPass: share(yes + unknown, all),
@@ -122,6 +138,8 @@ export type ClaimDecision =
       readonly finals: number;
       /** Whether this plan's look at the comparison is stored. Never on an interim result. */
       readonly recorded: boolean;
+      /** Slots left out because the check does not apply on one side or both. Only when some are. */
+      readonly leftOut?: number;
     } & Decision);
 
 export interface Report {
@@ -576,7 +594,9 @@ export function makeReport(
         right: sideCounts(b.value, scaleOf(check)),
       });
     }
-    if (expected === 0 && leftOut > 0) {
+    // Only a finished claim can say the check applies nowhere: while trials or grading remain,
+    // a slot left out now may yet be compared, so it stays interim like any other claim.
+    if (finished && expected === 0 && leftOut > 0) {
       return { state: "nothing applies", leftOut };
     }
     const difference = evaluationDifference(
@@ -625,6 +645,7 @@ export function makeReport(
       finals: stored.filter(comparison).length,
       recorded: look !== undefined,
       ...decision,
+      ...(leftOut === 0 ? {} : { leftOut }),
     };
   };
 
@@ -703,6 +724,11 @@ export function makeReport(
     agreement,
     measurements,
   };
+}
+
+/** A count that may be a sum of shares: whole numbers as they are, others to 4 digits. */
+function count(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(4)));
 }
 
 function percent(rate: number | null): string {
@@ -810,6 +836,11 @@ function claimDetail(claim: ClaimEntry): string | null {
       `${decision.sizes.groups} groups (${decision.effectiveGroups.toFixed(1)} effective)`,
     );
   }
+  if (decision.leftOut !== undefined) {
+    parts.push(
+      `${decision.leftOut} slots left out because the check does not apply on one side or both`,
+    );
+  }
   const comparison = `${claim.left} against ${claim.right} on ${claim.measure}`;
   parts.push(
     `${decision.paired} of ${decision.expected} slots paired`,
@@ -878,7 +909,7 @@ export function reportText(
         ["variant", "pass", "", "unknown", "if unknown fail", "if unknown pass", "graded"],
         ...check.variants.map((row) => [
           row.variant,
-          `${row.yes}/${row.yes + row.no}`,
+          `${count(row.yes)}/${row.graded - row.unknown}`,
           percent(row.passRate),
           `${row.unknown}/${row.graded} ${percent(row.unknownShare)}`,
           percent(row.ifUnknownFail),
@@ -887,10 +918,14 @@ export function reportText(
         ]),
       ]),
     );
-    const leftOut = check.variants.reduce((sum, row) => sum + (row.notApplicable ?? 0), 0);
-    if (leftOut > 0) {
+    const ownLeftOut = check.variants.filter((row) => (row.notApplicable ?? 0) > 0);
+    if (ownLeftOut.length > 0) {
       lines.push(
-        `  ${leftOut} slots are left out because the check does not apply to them; a score counts as that share of a pass.`,
+        `  Each row counts that variant's own outputs. The check does not apply to ${check.variants
+          .map((row) => `${row.notApplicable ?? 0} of ${row.variant}'s`)
+          .join(
+            " and ",
+          )}, which its row leaves out; a claim leaves a slot out when it does not apply on one side or both. A score counts as that share of a pass.`,
       );
     }
     ungraded += check.variants.reduce((sum, row) => sum + row.slots - row.graded, 0);
