@@ -338,3 +338,67 @@ test("the toy agent writes only the stages its case has", async () => {
     rmSync(join(directory, ".."), { recursive: true, force: true });
   }
 });
+
+test("calibrate --json gives JSON for a judge that is not needed", async () => {
+  await withProject(answerOnly({ judge: true }), async (directory) => {
+    const calibrated = await runCli(["calibrate", "--json"], { cwd: directory });
+    assert.equal(calibrated.exitCode, EXIT_OK);
+    const parsed = JSON.parse(calibrated.stdout);
+    assert.deepEqual(parsed.judges, [
+      {
+        check: "detail-right",
+        result: { kind: "not needed" },
+        status: "judge not needed: its check applies to no case",
+      },
+    ]);
+    assert.equal(parsed.usage.calls, 0);
+  });
+});
+
+test("a judge needed only by a held-out case is needed by no command until that case runs", async () => {
+  const files = answerOnly({ judge: true });
+  // The only case with a detail is held out; the case in the plan has only an answer.
+  files["cases.jsonl"] = [
+    JSON.stringify({ id: "c0", input: "0", stages: ["answer"] }),
+    JSON.stringify({ id: "c1", input: "1", heldOut: true }),
+  ].join("\n");
+  await withProject(files, async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    const graded = JSON.parse((await runCli(["grade", "--json"], { cwd: directory })).stdout);
+    assert.equal(graded.judges[0].refused, false);
+    assert.equal(graded.usage.calls, 0);
+    const calibrated = await runCli(["calibrate", "--json"], { cwd: directory });
+    assert.equal(calibrated.exitCode, EXIT_OK);
+    assert.equal(JSON.parse(calibrated.stdout).judges[0].result.kind, "not needed");
+    const status = JSON.parse((await runCli(["status", "--json"], { cwd: directory })).stdout);
+    assert.equal(status.final, true, JSON.stringify(status.blockers));
+    assert.equal((await runCli(["gate", "--strict"], { cwd: directory })).exitCode, EXIT_OK);
+    // Once the held-out case has run, its verdicts can be asked for, and every command needs
+    // the judge checked.
+    await runCli(["run", "--go", "--held-out"], { cwd: directory });
+    const after = JSON.parse((await runCli(["grade", "--json"], { cwd: directory })).stdout);
+    assert.equal(after.judges[0].refused, true);
+    const blockers = JSON.parse(
+      (await runCli(["status", "--json"], { cwd: directory })).stdout,
+    ).blockers;
+    assert.ok(blockers.some((blocker: { kind: string }) => blocker.kind === "judge-unchecked"));
+    assert.notEqual((await runCli(["calibrate"], { cwd: directory })).exitCode, EXIT_OK);
+  });
+});
+
+test("gate --strict passes when no claim's check applies to any case, while status still reports the failed trials", async () => {
+  const files = answerOnly({ failing: true });
+  // Only the claim on the detail check, which this answer-only case does not have.
+  files["molabel.toml"] = (files["molabel.toml"] as string).replace(
+    /\n\[claims\.careful-answers\][\s\S]*$/,
+    "",
+  );
+  await withProject(files, async (directory) => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await runCli(["run", "--go"], { cwd: directory });
+    }
+    assert.equal((await runCli(["gate", "--strict"], { cwd: directory })).exitCode, EXIT_OK);
+    const status = JSON.parse((await runCli(["status", "--json"], { cwd: directory })).stdout);
+    assert.match(status.notes.join(" "), /2 trials used all their attempts/);
+  });
+});

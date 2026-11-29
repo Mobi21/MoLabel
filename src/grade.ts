@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  appliesToAny,
   type Case,
   type Check,
   type CommandTest,
@@ -15,6 +14,7 @@ import {
   defaultRouteMaker,
   isJudge,
   type JudgeCheck,
+  judgeNeeded,
   judgeStatus,
   type RouteMaker,
   statusText,
@@ -427,7 +427,14 @@ export async function grade(
   // A judge's verdicts count only once that exact judge has passed its check, so an unchecked
   // judge is not asked at all.
   const judges = config.checks.filter(isJudge).map((check) => {
-    if (!appliesToAny(check, config.cases)) {
+    if (
+      !judgeNeeded(
+        check,
+        config,
+        store.list("trial").map((entry) => entry.record),
+        false,
+      )
+    ) {
       return {
         check: check.name,
         status: "judge not needed: its check applies to no case",

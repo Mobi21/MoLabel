@@ -1,5 +1,4 @@
 import {
-  appliesToAny,
   type Case,
   type Check,
   type Config,
@@ -8,7 +7,7 @@ import {
   type Variant,
 } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
-import { isJudge, judgeStatus, statusText } from "./judge.ts";
+import { isJudge, judgeNeeded, judgeStatus, statusText } from "./judge.ts";
 import {
   isPerson,
   itemKey,
@@ -432,7 +431,14 @@ export function makeReport(
   // A judge whose check applies to no planned case judges nothing, so it needs no check.
   const judgeOf = new Map(
     config.checks.filter(isJudge).map((check) => {
-      if (!appliesToAny(check, plan.cases)) {
+      if (
+        !judgeNeeded(
+          check,
+          config,
+          trials.map((entry) => entry.record),
+          options.heldOut,
+        )
+      ) {
         return [
           check.name,
           { passed: true, needed: false, status: "judge not needed: its check applies to no case" },
