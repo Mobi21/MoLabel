@@ -1,6 +1,6 @@
 # Design
 
-This file describes what MoLabel stores, how a run works, how code checks and judges grade it, how a report decides each claim, with the measured coverage of its interval, and how routes, `doctor`, `status`, `gate`, `export` and `init` work.
+This file describes what MoLabel stores, how a run works, how code checks and judges grade it, how a report decides each claim, with the measured coverage of its interval, and how routes, `doctor`, `status`, `gate`, `export`, `init` and human review work.
 
 ## The store
 
@@ -219,7 +219,7 @@ A check with `by = "judge"` is answered by a model through one of the project's 
 
 **Usage limits.** When a route reports a usage limit, no new judge call starts. Calls already running finish and are stored. The batch that hit the limit stores nothing, so nothing is unknown because of the limit. `grade`, `calibrate` and `compare` print what happened and that the same command resumes, and exit with code 4. The next `grade` asks only for the verdicts still missing.
 
-**People.** `people = "none"` turns off every human step. No check can be answered by a person yet (`by = "person"` is refused until the review page exists), so nothing ever waits for input, with or without the setting.
+**People.** `people = "none"` turns off every human step: person checks are skipped, as "Human review" below says. Without person checks nothing ever waits for input, with or without the setting.
 
 **Not in version 1.** A fallback route for a judge is not built: a fallback is a different judge with its own identity and its own check. Checks on parts of an output, listed by a project command, are not built either: they need a part record per output and a slot value averaged over parts in the decision.
 
@@ -244,8 +244,9 @@ A check with `by = "judge"` is answered by a model through one of the project's 
 | `plan-not-saved`  | every trial is stored but no run saved this plan                        | `molabel run --go`       |
 | `usage-limit`     | slots are ungraded and the last grade stopped at a usage limit          | `molabel grade`          |
 | `to-grade`        | slots have trials but no verdict                                        | `molabel grade`          |
+| `needs-person`    | slots of a person check have no answer, and `people` is not "none"      | `molabel review`         |
 
-`next` is null when the fix is an edit to `molabel.toml` or to the project, which no command can make. A changed tree is reported instead of "trials to run", since its fix is the same command. Trials out of attempts do not block, because no command can run them: they are a note, and their slots count as missing, which can make a claim "cannot tell: incomplete". To tell when a grade stopped at a usage limit, `grade` and `compare` keep the limit in `.molabel/grade-limit.json` and remove it when a grade ends without one. No blocker is a human step: no check can be answered by a person yet.
+`next` is null when the fix is an edit to `molabel.toml` or to the project, which no command can make. A changed tree is reported instead of "trials to run", since its fix is the same command. Trials out of attempts do not block, because no command can run them: they are a note, and their slots count as missing, which can make a claim "cannot tell: incomplete". To tell when a grade stopped at a usage limit, `grade` and `compare` keep the limit in `.molabel/grade-limit.json` and remove it when a grade ends without one. The one step for a person is `needs-person`, listed only when a person check exists, `people` is not "none", and some of its slots have no answer. An agent stops there and asks a person to run `molabel review`.
 
 `status --json` prints this shape, version 1:
 
@@ -283,6 +284,26 @@ It looks, without running anything, for: the language and package manager (`pack
 
 Every value it guessed carries `# GUESS:` on its line with what to check. A value it cannot guess, such as each variant's setting, or `run` when no entry file is found, is a text starting `TODO(molabel)` with `# FILL IN:` on its line. Loading a config refuses any value that still starts with `TODO(molabel)`, with its line, so `molabel status` reports a `config-error` naming that line instead of running something wrong. The file's comments say what `run` gets and must write, how to declare a code check, a judged check and a claim, and what `people = "none"` does. It prints what it wrote, each marked line, and that `molabel status` comes next; `--json` prints the same as `{wrote, detected, marks, next}`.
 
+## Human review
+
+A check with `by = "person"` is answered by a person in `molabel review`. It names a `stage`, a `question`, and an `answer`: `"pass_fail"` (the default) or `"scale"` with whole-number `min` (default 1) and `max`, from 0 to 9 so each answer is one digit key. `key = true` shows the case's key as a reference. A person check needs no judge check: a person's answers count as they are. `grade` never answers one. With `people = "none"`, every person check is skipped: it is never queued, `status` lists no step for it and notes it as skipped, and a claim on it says "skipped". A project with no person check never sees any of this.
+
+**Verdicts.** A person's answer is a verdict like any other, for the check, the stage's output and the key's hash when shown, so identical outputs from two variants are one item and its answer counts for both. Its grader is the check's person grader identity plus `reviewer`: the name `--reviewer` gives, else `MOLABEL_REVIEWER`, else the system user name. Two reviewers are two graders. A report reads, for each item, the answer from any reviewer with the highest `revision`, and of equal revisions the one stored last. "Cannot say" is stored as unknown with the reason "the reviewer could not say". A slot whose trial wrote no stage has nothing to show and is stored as unknown under the check's own person grader when a review starts.
+
+**Corrections.** A verdict's key leaves out its value, so a second answer with the same key would be ignored. A correction is therefore a new verdict with `revision` set to one more than the last: 2, then 3. The field is part of the key only when it is set, so every other verdict keeps its key. Every answer stays in the store, and the highest revision is the one read. A decision record already stored for a finished plan is not changed by a later correction; such a look is fixed.
+
+**Scale.** A score counts as (score - min) / (max - min), from 0 to 1, as a share of a yes: a 4 on a 1 to 5 scale is 0.75 yes and 0.25 no. That is what PR4's decision averages, with yes 1, no 0 and unknown 0.5, and what the pass-rate columns of the report add up. The report states this under each scale check.
+
+**The queue.** Items are sorted by id, a hash of the check, output and key, then shuffled with a seed (Fisher-Yates over a seeded mulberry32), which mixes the variants. Each session stores a `review` record with the reviewer, the seed and the checks, so the order can be replayed: the same seed over the same items gives the same order. `--seed` sets it. The page shows the first item no one has answered, and how many are left.
+
+**The page.** One self-contained HTML page. Keys: `y` pass and `n` fail, or the digit keys on a scale; `s` for "cannot say"; `u` to go back one item and answer it again, which stores a correction; a note field, which `Esc` leaves. When nothing is left it offers "Close review". `molabel review` prints the address and serves until the page closes it, `--limit <n>` answers are stored, or Ctrl+C. `--open` opens it in the default browser; otherwise nothing opens by itself. It holds the run lock while it serves, since it writes verdicts.
+
+**Blindness.** The page is sent the question, the output, the key when the check shows it, the answer type and an item id. It is never sent a variant name, a variant key, a route name, a trial or attempt number, or a file path, in any field of any response. `mask = ["word", ...]` in `molabel.toml` replaces each listed word, in any case, by a run of block characters in every question, output and key shown. Content can still give a variant away: an output's style, length or a word not masked can tell a reviewer which variant wrote it. Blindness here means only that MoLabel does not say.
+
+**Security.** The server binds to 127.0.0.1 on a random free port. A random 32-byte token is put in the address after `#`, so the browser never sends it in a request line, a Referer or a log. The page's script reads it, removes it from the address bar, and sends it in the `x-molabel-token` header on every request. Every request is checked: the Host header must be `127.0.0.1:<port>` or `localhost:<port>`; an Origin header, when present, must be that same origin; every `/api/` request must carry the token, compared in constant time. The page itself (`GET /`) carries no data and needs no token, since a browser cannot add a header to the first load. A request failing a check gets a 403 with an empty body. GET never changes anything; an answer and closing are POST with a JSON body. Every response carries `Content-Security-Policy: default-src 'none'; script-src 'nonce-…'; style-src 'nonce-…'; connect-src 'self'; img-src 'none'; font-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'`, with a new nonce each start, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Cache-Control: no-store`. Every output is inserted with `textContent`, never as HTML, so an output holding `<script>` is shown as text. The token is printed once, in the address for the person to open, and in no other output, log line or response.
+
+**Not in this version.** A project's own view for an item, a custom HTML template, is not built: it needs a sandboxed frame with scripts allowed and same-origin access denied, which deserves its own change. The default view shows text and JSON as text.
+
 ## What the runner does not do
 
 - **It does not sandbox the run command.** Molabel never hands the key to the command, but the command is the project's own code and runs with the user's file access, so it could read the cases file or the store. Not naming the cases file to the command does not hide it, because the command can read `molabel.toml` and find it. If that matters, run the system under test somewhere that cannot read the project folder, such as a container or another machine.
@@ -310,6 +331,8 @@ A worktree for `compare`, on conversation-analysis (484 files), cloned into a te
 `molabel status` on the report probe's store (10,000 verdicts, 1,000 cases, 2 variants, 5 code checks, one final claim) took a median of 217 ms of 10 runs on the development machine, the same as `molabel report` on that store in the same runs (217 ms), with `molabel --version` at 68 ms. That is expected: status builds the same report and adds only the judge and limit checks. `npm run perf:status` repeats the measurement. The probe is new in PR8, and later PRs are held to it.
 
 `molabel init` on a copy of conversation-analysis (484 tracked files; 98,152 files on disk with `.git` and its data, without `node_modules`) took a median of 106 ms of 10 runs on the development machine, with `molabel --version` at 67 ms. The search stops three folders deep and skips dependency and build folders, which keeps it near startup time. `npm run perf:init [repository]` repeats the measurement. The probe is new in PR9.
+
+The review server answered `GET /api/next` on a queue of 1,000 items (500 cases on 2 variants, all outputs different) in a median of 0.36 ms of 100 requests on the development machine. The queue and the current answers are held in memory, so a request walks 1,000 items and reads no file. `npm run perf:review` repeats the measurement. The probe is new in PR10.
 
 ### A look belongs to one grader and one trial evaluation
 

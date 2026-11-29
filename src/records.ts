@@ -120,6 +120,13 @@ export interface VerdictRecord {
   readonly grader: Hash;
   readonly value: VerdictValue;
   readonly note: string | null;
+  /**
+   * A person's later answer to the same item: 2 for the first correction, and so on. The key
+   * leaves out the value, so a correction needs a key of its own; the highest revision is the
+   * one read. Absent on every other verdict, and on a person's first answer, so those keys are
+   * as before the field. Added in PR10.
+   */
+  readonly revision?: number;
 }
 
 /** A named number for one trial that no grader produced, such as cost or time. */
@@ -292,6 +299,20 @@ export interface UsageRecord {
   readonly seconds: number;
 }
 
+/**
+ * One `molabel review` session: who reviewed and the seed its queue was shuffled with, so the
+ * order shown can be replayed. Added in PR10; stores written before it still load.
+ */
+export interface ReviewRecord {
+  readonly v: number;
+  readonly kind: "review";
+  readonly reviewer: string;
+  readonly seed: number;
+  /** Keys of the person checks the queue held. */
+  readonly checks: readonly Hash[];
+  readonly at: string;
+}
+
 export type AnyRecord =
   | CaseRecord
   | VariantRecord
@@ -307,7 +328,8 @@ export type AnyRecord =
   | DecisionRecord
   | DiscardRecord
   | CalibrationRecord
-  | UsageRecord;
+  | UsageRecord
+  | ReviewRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -328,6 +350,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "discard",
   "calibration",
   "usage",
+  "review",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -391,13 +414,15 @@ function identityOf(record: AnyRecord): Json {
       };
     case "grader":
       return { by: record.by, identity: record.identity };
-    case "verdict":
-      return {
+    case "verdict": {
+      const item = {
         check: record.check,
         outputs: record.outputs,
         context: record.context,
         grader: record.grader,
       };
+      return record.revision === undefined ? item : { ...item, revision: record.revision };
+    }
     case "measurement":
       // Without a stage the identity is as before the field, so those keys do not move.
       return record.stage === undefined
@@ -439,6 +464,8 @@ function identityOf(record: AnyRecord): Json {
       return { grader: record.grader, known: record.known, rule: record.rule };
     case "usage":
       return { grader: record.grader, prompt: record.prompt, at: record.at };
+    case "review":
+      return { reviewer: record.reviewer, seed: record.seed, checks: record.checks, at: record.at };
   }
 }
 

@@ -20,7 +20,18 @@ const PINNED: Record<string, string> = {
   discard: "3acd33774d0adef9fa605b3f37382f8d34ae0cbafa4bb3738bcb826304c32496",
   calibration: "94571a9402a1904e4d0c8b98ccaf4555b2c47c66ab5ec42c9c676a3a831eea75",
   usage: "1e6a623dbb8e3a2f14b1111262acd9a778deebc5fd0f2ee5e8b33435ceb88f90",
+  review: "1d28b2e8b7f524e0568129734fb393a92eb6d3d9b9e152ff3caeed82ed70a70d",
 };
+
+test("a verdict's revision is part of its key, and one without keeps its old key", () => {
+  const verdict = SAMPLES.find((sample) => sample.kind === "verdict");
+  assert.ok(verdict);
+  assert.equal(keyOf(verdict), PINNED.verdict);
+  assert.equal(
+    keyOf({ ...verdict, revision: 2 }),
+    "af76967cd72e58beda53da884ee2938d3a7767ea6214b09093d641fc5f440952",
+  );
+});
 
 test("there is one sample of every record kind", () => {
   assert.deepEqual(SAMPLES.map((sample) => sample.kind).sort(), [...RECORD_KINDS].sort());

@@ -23,7 +23,8 @@ export type BlockerKind =
   | "trials-to-retry"
   | "plan-not-saved"
   | "usage-limit"
-  | "to-grade";
+  | "to-grade"
+  | "needs-person";
 
 export interface Blocker {
   readonly kind: BlockerKind;
@@ -108,7 +109,8 @@ function changedVariants(config: Config, store: Store | null): string[] {
 
 /**
  * Everything that stands between the project and a final decision, read without a lock and
- * without asking any model. No step needs a person: no check can be answered by one yet.
+ * without asking any model. The only step for a person is reviewing a person check, which
+ * is listed only when one exists and people is not "none".
  */
 export function projectStatus(input: StatusInput): Status {
   const { config, store, report, doctor, limit } = input;
@@ -227,6 +229,22 @@ export function projectStatus(input: StatusInput): Status {
       message: `${ungraded} slots have trials but no verdict.`,
       next: [MOLABEL, "grade"],
     });
+  }
+
+  // Only when a check is marked for a person and people is not "none". Ungraded slots come
+  // first, so a person reviews outputs that code checks and judges have already seen.
+  const forPerson = report.unfinished.forPerson;
+  if (forPerson > 0) {
+    blockers.push({
+      kind: "needs-person",
+      message: `${forPerson} slots of a person check need a person's answer. A person answers them in a local page.`,
+      next: [MOLABEL, "review"],
+    });
+  }
+  for (const check of config.checks) {
+    if (check.test.type === "person" && config.people === "none") {
+      notes.push(`Check ${check.name} is for a person and is skipped, because people = "none".`);
+    }
   }
 
   const claims = report.claims.list.map((claim) => ({

@@ -205,6 +205,8 @@ export async function answer(
       return askCommand(test, check.stage, content, expected, project, stop);
     case "judge":
       throw new Error("a judge check is answered in batches by grade, not one at a time");
+    case "person":
+      throw new Error("a person check is answered in molabel review, not by grade");
   }
 }
 
@@ -397,7 +399,8 @@ export async function grade(
   )) {
     const wanted: Wanted[] = [];
     for (const check of config.checks) {
-      if (refused.has(check.name)) {
+      // A person answers a person check in molabel review; grade never does.
+      if (refused.has(check.name) || check.test.type === "person") {
         continue;
       }
       const verdict = wantedVerdict(check, trial, testCase);

@@ -92,6 +92,7 @@ const TOP_LEVEL_KEYS = new Set([
   "link",
   "routes",
   "people",
+  "mask",
 ]);
 const CHECK_KEYS = new Set(["stage", "type", "key", "value", "fields", "command", "timeout"]);
 const JUDGE_KEYS = new Set([
@@ -105,9 +106,10 @@ const JUDGE_KEYS = new Set([
   "known_pass",
   "known_min",
 ]);
+const PERSON_KEYS = new Set(["by", "stage", "key", "question", "answer", "min", "max"]);
 const DEFAULT_PASS: PassRule = { share: 0.9, minPerAnswer: 5 };
 /** The settings each type of check takes, besides `stage`, `type` and `key`. */
-type CodeTest = Exclude<CheckTest, JudgeTest>;
+type CodeTest = Exclude<CheckTest, JudgeTest | PersonTest>;
 const CHECK_SETTINGS: Record<CodeTest["type"], readonly string[]> = {
   contains: ["value"],
   equals: ["value"],
@@ -136,7 +138,22 @@ export interface Case {
  * What a code check tests. With `key` the case's key is the expected text (`contains`,
  * `equals`) or the expected JSON (`json`), or is handed to the command (`command`).
  */
-export type CheckTest = TextTest | JsonTest | CommandTest | JudgeTest;
+export type CheckTest = TextTest | JsonTest | CommandTest | JudgeTest | PersonTest;
+
+/**
+ * A check a person answers in `molabel review`: pass or fail, or a score on a scale. A score
+ * counts in a decision as (score - min) / (max - min), from 0 to 1.
+ */
+export interface PersonTest {
+  readonly type: "person";
+  readonly key: boolean;
+  readonly question: string;
+  readonly answer: "pass_fail" | "scale";
+  readonly scale: { readonly min: number; readonly max: number } | null;
+}
+
+/** How molabel asks a person and reads the answer. Part of every person check's grader. */
+export const PERSON_CHECKS_VERSION = 1;
 
 /** The pass rule of a judge check: per answer, at least `minPerAnswer` items and `share` right. */
 export interface PassRule {
@@ -220,6 +237,8 @@ export interface Config {
    * ever waits for one either way.
    */
   readonly people: "none" | "optional";
+  /** Words hidden from a reviewer in every output and key `molabel review` shows. */
+  readonly mask: readonly string[];
   readonly evaluation: EvaluationSettings;
 }
 
@@ -501,6 +520,10 @@ export function loadConfig(project: string): Config {
     link,
     routes,
     people,
+    mask:
+      root.mask === undefined
+        ? []
+        : stringList(root.mask, failAt("mask"), "mask").filter((word) => word !== ""),
     evaluation: {
       run,
       stages,
@@ -605,13 +628,13 @@ function parseChecks(
     const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
     const by = table.by ?? "code";
     if (by === "person") {
-      fail(at("by"), "checks answered by a person come in a later version");
+      return parsePersonCheck(name, table, stages, fail);
     }
     if (by === "judge") {
       return parseJudgeCheck(name, table, stages, routes, project, fail);
     }
     if (by !== "code") {
-      fail(at("by"), 'by must be "code" or "judge"');
+      fail(at("by"), 'by must be "code", "judge" or "person"');
     }
     for (const key of Object.keys(table)) {
       if (key === "by") {
@@ -824,7 +847,88 @@ function parseJudgeCheck(
 }
 
 /**
- * Reads `[claims.<name>]`: a sentence, the check it is measured by, the two variants it
+ * Reads a `by = "person"` check: the stage, the question, `answer` ("pass_fail" by default,
+ * or "scale" with whole-number `min` and `max`), and whether the person sees the case's key.
+ */
+function parsePersonCheck(
+  name: string,
+  table: TomlTable,
+  stages: readonly string[],
+  fail: Fail,
+): Check {
+  const path = `checks.${name}`;
+  const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
+  for (const key of Object.keys(table)) {
+    if (!PERSON_KEYS.has(key)) {
+      fail(at(key), `unknown person check setting ${key}`);
+    }
+  }
+  const stage = table.stage;
+  if (typeof stage !== "string" || !stages.includes(stage)) {
+    fail(at("stage"), `${path}.stage must name a declared stage`);
+  }
+  const question = table.question;
+  if (typeof question !== "string" || question.trim() === "") {
+    fail(at("question"), `${path}.question must be a non-empty string`);
+  }
+  if (table.key !== undefined && typeof table.key !== "boolean") {
+    fail(at("key"), "key must be true or false");
+  }
+  const answer = table.answer ?? "pass_fail";
+  if (answer !== "pass_fail" && answer !== "scale") {
+    fail(at("answer"), 'answer must be "pass_fail" or "scale"');
+  }
+  let scale: PersonTest["scale"] = null;
+  if (answer === "scale") {
+    const min = table.min ?? 1;
+    const max = table.max;
+    if (
+      typeof min !== "number" ||
+      !Number.isInteger(min) ||
+      typeof max !== "number" ||
+      !Number.isInteger(max) ||
+      max <= min ||
+      max - min > 9
+    ) {
+      fail(
+        at("max"),
+        "a scale needs whole-number min (default 1) and max, with max above min and at most 9 steps, so each answer is one digit key",
+      );
+    }
+    if (min < 0 || max > 9) {
+      fail(
+        at("max"),
+        "a scale's min and max must lie from 0 to 9, so each answer is one digit key",
+      );
+    }
+    scale = { min, max };
+  } else if (table.min !== undefined || table.max !== undefined) {
+    fail(at(table.min !== undefined ? "min" : "max"), 'min and max are for answer = "scale"');
+  }
+  const test: PersonTest = { type: "person", key: table.key === true, question, answer, scale };
+  const spec = { stage, key: test.key, question, answer, scale } as Json;
+  const record: CheckRecord = {
+    v: RECORD_VERSION,
+    kind: "check",
+    name,
+    by: "person",
+    answer,
+    ask: canonicalJson(spec),
+    scale,
+  };
+  // The check's own grader stands for "a person". Each reviewer's answers are stored under a
+  // grader that also names the reviewer; see src/review/queue.ts.
+  const grader: GraderRecord = {
+    v: RECORD_VERSION,
+    kind: "grader",
+    by: "person",
+    identity: { personChecks: PERSON_CHECKS_VERSION, check: spec },
+  };
+  return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
+}
+
+/**
+ * Reads `[claims.<name>]``: a sentence, the check it is measured by, the two variants it
  * compares, and `improve_by` and `regress_by`, shares from 0 to 1 that default to 0. The hash
  * covers the claims as read, so editing a comment or reordering the tables does not change it.
  */

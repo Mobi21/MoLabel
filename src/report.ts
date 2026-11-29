@@ -1,6 +1,7 @@
 import { type Case, type Check, type Config, OWN_MEASUREMENT, type Variant } from "./config.ts";
 import { wantedVerdict } from "./grade.ts";
 import { isJudge, judgeStatus, statusText } from "./judge.ts";
+import { isPerson, itemKey, personAnswers, scaleShare } from "./person.ts";
 import { discardedTrials, finishedTrials, makePlan, trialSlot } from "./plan.ts";
 import {
   type DecisionRecord,
@@ -43,12 +44,20 @@ export interface Rates {
 }
 
 /** The three rates of a set of verdicts, and the share of them that is unknown. */
-export function rates(values: readonly VerdictValue[], slots: number): Rates {
+export function rates(
+  values: readonly VerdictValue[],
+  slots: number,
+  scale: { readonly min: number; readonly max: number } | null = null,
+): Rates {
   let yes = 0;
   let no = 0;
   let unknown = 0;
   for (const value of values) {
-    if (value.type === "yes") {
+    if (value.type === "score" && scale !== null) {
+      const share = scaleShare(value.score, scale);
+      yes += share;
+      no += 1 - share;
+    } else if (value.type === "yes") {
       yes += 1;
     } else if (value.type === "no") {
       no += 1;
@@ -78,6 +87,8 @@ export function rates(values: readonly VerdictValue[], slots: number): Rates {
  */
 export type ClaimDecision =
   | { readonly state: "no plan" }
+  /** The claim is measured by a person check, and people = "none" skips every person check. */
+  | { readonly state: "skipped" }
   /** The claim is measured by a judge that has not passed its check, so its verdicts do not count. */
   | { readonly state: "judge not checked"; readonly status: string }
   | { readonly state: "refused"; readonly difference: string }
@@ -98,7 +109,12 @@ export interface Report {
   readonly planSaved: boolean;
   readonly cases: { readonly included: number; readonly heldOutLeftOut: number };
   /** What keeps the plan from being finished: trials to run or retry, and slots to grade. */
-  readonly unfinished: { readonly trials: number; readonly ungraded: number };
+  readonly unfinished: {
+    readonly trials: number;
+    readonly ungraded: number;
+    /** Slots of person checks that no person has answered. Zero when people = "none". */
+    readonly forPerson: number;
+  };
   /** The plan's trials as `run` counts them. */
   readonly trialCounts: {
     readonly toRun: number;
@@ -133,6 +149,8 @@ export interface Report {
     readonly stage: string;
     /** How a judged check's judge was checked, or null for a code check. */
     readonly judge: { readonly passed: boolean; readonly status: string } | null;
+    /** For a person check, how it is answered, or that it is skipped. Null otherwise. */
+    readonly person: string | null;
     readonly variants: readonly ({ readonly variant: string } & Rates)[];
   }[];
   readonly measurements: readonly {
@@ -145,8 +163,23 @@ export interface Report {
   }[];
 }
 
-/** One verdict as the counts of a slot's side. A part check will give one count per part. */
-function sideCounts(value: VerdictValue): SideCounts {
+/** The scale of a person check that is answered on one, or null. */
+function scaleOf(check: Check): { readonly min: number; readonly max: number } | null {
+  return check.test.type === "person" ? check.test.scale : null;
+}
+
+/**
+ * One verdict as the counts of a slot's side. A score on a scale counts as a share of a yes:
+ * (score - min) / (max - min), so a 4 on a 1 to 5 scale is 0.75 yes and 0.25 no.
+ */
+function sideCounts(
+  value: VerdictValue,
+  scale: { readonly min: number; readonly max: number } | null,
+): SideCounts {
+  if (value.type === "score" && scale !== null) {
+    const share = scaleShare(value.score, scale);
+    return { yes: share, no: 1 - share, unknown: 0 };
+  }
   switch (value.type) {
     case "yes":
       return { yes: 1, no: 0, unknown: 0 };
@@ -232,9 +265,22 @@ export function makeReport(
     if (testCase === undefined || trial === undefined) {
       return null;
     }
-    const verdict = verdicts.get(wantedVerdict(check, trial, testCase).key);
+    const wanted = wantedVerdict(check, trial, testCase);
+    if (isPerson(check)) {
+      const answer = answersOf(check).get(itemKey(wanted.verdict));
+      return { trial, case: testCase, value: answer?.value ?? null };
+    }
+    const verdict = verdicts.get(wanted.key);
     return { trial, case: testCase, value: verdict?.record.value ?? null };
   }
+  const answers = new Map<string, ReturnType<typeof personAnswers>>();
+  /** The answer that counts for each item of a person check, read once per report. */
+  function answersOf(check: Check): ReturnType<typeof personAnswers> {
+    const found = answers.get(check.name) ?? personAnswers(store, check);
+    answers.set(check.name, found);
+    return found;
+  }
+  const skipped = (check: Check): boolean => isPerson(check) && config.people === "none";
 
   // A judge that has not passed its check is not asked, so its slots do not hold the plan up.
   const judgeOf = new Map(
@@ -244,10 +290,18 @@ export function makeReport(
     }),
   );
   let ungraded = 0;
+  const forPerson = new Map<string, number>();
   const checks = config.checks.map((check) => ({
     name: check.name,
     stage: check.stage,
     judge: judgeOf.get(check.name) ?? null,
+    person: isPerson(check)
+      ? skipped(check)
+        ? 'skipped, because people = "none"'
+        : check.test.scale === null
+          ? "answered by a person, pass or fail"
+          : `answered by a person on a scale of ${check.test.scale.min} to ${check.test.scale.max}; a score counts as (score - ${check.test.scale.min}) / ${check.test.scale.max - check.test.scale.min}, from 0 to 1`
+      : null,
     variants: config.variants.map((variant) => {
       const values: VerdictValue[] = [];
       let slots = 0;
@@ -258,17 +312,25 @@ export function makeReport(
         slots += 1;
         const found = lookup(variant, slot, check);
         if (found?.value === null) {
-          if (judgeOf.get(check.name)?.passed !== false) {
+          if (isPerson(check)) {
+            if (!skipped(check)) {
+              forPerson.set(check.name, (forPerson.get(check.name) ?? 0) + 1);
+            }
+          } else if (judgeOf.get(check.name)?.passed !== false) {
             ungraded += 1;
           }
         } else if (found !== null) {
           values.push(found.value);
         }
       }
-      return { variant: variant.name, ...rates(values, slots) };
+      return { variant: variant.name, ...rates(values, slots, scaleOf(check)) };
     }),
   }));
-  const unfinished = { trials: plan.trials.toRun + plan.trials.toRetry, ungraded };
+  const unfinished = {
+    trials: plan.trials.toRun + plan.trials.toRetry,
+    ungraded,
+    forPerson: [...forPerson.values()].reduce((sum, count) => sum + count, 0),
+  };
 
   const settingsOf = (hash: Hash): EvaluationSettings | undefined =>
     store?.list("plan").find((entry) => evaluationHash(entry.record.evaluation) === hash)?.record
@@ -291,6 +353,11 @@ export function makeReport(
     if (judge !== undefined && !judge.passed) {
       return { state: "judge not checked", status: judge.status };
     }
+    if (skipped(check)) {
+      return { state: "skipped" };
+    }
+    // A person check's claim is final only once a person has answered its slots too.
+    const finished = planFinished && (forPerson.get(check.name) ?? 0) === 0;
     let expected = 0;
     const slots: PairedSlot[] = [];
     const evaluations = { left: new Set<Hash>(), right: new Set<Hash>() };
@@ -313,8 +380,8 @@ export function makeReport(
         n: slot.n,
         stage: slot.stage,
         check: check.key,
-        left: sideCounts(a.value),
-        right: sideCounts(b.value),
+        left: sideCounts(a.value, scaleOf(check)),
+        right: sideCounts(b.value, scaleOf(check)),
       });
     }
     const difference = evaluationDifference(
@@ -339,10 +406,10 @@ export function makeReport(
       comparison(record);
     // A finished plan's look is decided from its stored evidence when there is some, so every
     // claim on this comparison reads one look, whatever order the claims come in.
-    const look = planFinished ? stored.find(thisLook) : undefined;
-    const pending = planFinished ? toRecord.find(thisLook) : undefined;
+    const look = finished ? stored.find(thisLook) : undefined;
+    const pending = finished ? toRecord.find(thisLook) : undefined;
     const evidence = look?.evidence ?? pending?.evidence ?? gatherEvidence(expected, slots);
-    if (planFinished && look === undefined && pending === undefined) {
+    if (finished && look === undefined && pending === undefined) {
       toRecord.push({
         v: RECORD_VERSION,
         kind: "decision",
@@ -356,7 +423,7 @@ export function makeReport(
       });
     }
     const decision: Decision = decideFrom(evidence, {
-      finished: planFinished,
+      finished: finished,
       improveBy: claim.record.improveBy,
       regressBy: claim.record.regressBy,
     });
@@ -478,6 +545,9 @@ export function claimHeadline(claim: ClaimEntry, report: Report): string {
   if (decision.state === "refused") {
     return `refused: ${decision.difference}.`;
   }
+  if (decision.state === "skipped") {
+    return 'skipped: its check is for a person, and people = "none".';
+  }
   if (decision.state === "judge not checked") {
     return `cannot tell: the judge is not checked, so its verdicts do not count (${decision.status}).`;
   }
@@ -486,10 +556,11 @@ export function claimHeadline(claim: ClaimEntry, report: Report): string {
     ? ` (weak: ${effective} effective groups; up to ${WEAK_EFFECTIVE_GROUPS} is weak)`
     : "";
   if (decision.result === "interim") {
-    const { trials, ungraded } = report.unfinished;
+    const { trials, ungraded, forPerson } = report.unfinished;
     const left = [
       trials > 0 ? `${trials} trials to run` : null,
       ungraded > 0 ? `${ungraded} slots to grade` : null,
+      forPerson > 0 ? `${forPerson} slots for a person to answer` : null,
     ].filter((part) => part !== null);
     return `interim, no decision until the plan finishes: ${left.join(" and ")}.`;
   }
@@ -600,6 +671,9 @@ export function reportText(
     lines.push("", `Check ${check.name}, on stage ${check.stage}`);
     if (check.judge !== null) {
       lines.push(`  By a judge: ${check.judge.status}.`);
+    }
+    if (check.person !== null) {
+      lines.push(`  By a person: ${check.person}.`);
     }
     lines.push(
       ...table([
