@@ -726,9 +726,12 @@ export function makeReport(
   };
 }
 
-/** A count that may be a sum of shares: whole numbers as they are, others to 4 digits. */
-function count(value: number): string {
-  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(4)));
+/**
+ * A count that may be a sum of shares: whole numbers as they are, others cut to two decimal
+ * places. Cut, not rounded, so a sum just under its denominator never prints above it.
+ */
+export function count(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Math.floor(value * 100 + 1e-9) / 100);
 }
 
 function percent(rate: number | null): string {

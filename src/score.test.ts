@@ -7,7 +7,7 @@ import { grade } from "./grade.ts";
 import { makePlan } from "./plan.ts";
 import { withProject } from "./project.test-data.ts";
 import { evaluationHash, hashText, keyOf } from "./records.ts";
-import { makeReport, reportText } from "./report.ts";
+import { count, makeReport, reportText } from "./report.ts";
 import { Store } from "./store.ts";
 
 test("a store and config with no score or na keep their pinned keys and report", async () => {
@@ -279,4 +279,13 @@ test("decimal scores count whole verdicts, so a graded report asks for no more g
     assert.match(text, /^ {2}left +0\.9\/3 +30\.0%/m);
     assert.match(text, /3\/3$/m);
   });
+});
+
+test("a printed sum of shares is cut, never rounded above the count it is out of", () => {
+  assert.equal(count(10005.899940000001), "10005.89");
+  assert.equal(count(0.99996), "0.99");
+  assert.equal(count(0.29), "0.29");
+  assert.equal(count(4.25), "4.25");
+  assert.equal(count(0.9), "0.9");
+  assert.equal(count(3), "3");
 });
