@@ -11,13 +11,16 @@ const CONFIG = [
   'run = ["node", "{project}/agent.mjs"]',
   'cases = "cases.jsonl"',
   'stages = ["answer"]',
-  'held_out = ["c3"]',
+  "concurrency = 4",
   "",
   "[variants.careful]",
   "carry = true",
   "",
   "[variants.sloppy]",
   "carry = false",
+  "",
+  "[splits]",
+  'test = "sealed"',
 ].join("\n");
 
 const CASES = [
@@ -25,7 +28,7 @@ const CASES = [
   '{"id": "c2", "input": "2 + 2", "family": "f", "group": "g"}',
   "",
   '{"id": "c3", "input": "3 + 3", "key": "6", "family": "f", "group": "g"}',
-  '{"id": "c4", "input": "4 + 4", "heldOut": true}',
+  '{"id": "c4", "input": "4 + 4", "split": "test"}',
 ].join("\n");
 
 function inProject<T>(files: Record<string, string>, run: (directory: string) => T): T {
@@ -68,18 +71,19 @@ test("a config and its cases load with their defaults", () => {
   );
   const records = config.cases.map((entry) => entry.record);
   assert.deepEqual(
-    records.map((record) => [record.id, record.family, record.group, record.heldOut]),
+    records.map((record) => [record.id, record.family, record.group, record.split]),
     [
-      ["c1", "c1", "c1", false],
-      ["c2", "f", "g", false],
-      ["c3", "f", "g", true],
-      ["c4", "c4", "c4", true],
+      ["c1", "c1", "c1", undefined],
+      ["c2", "f", "g", undefined],
+      ["c3", "f", "g", undefined],
     ],
   );
   assert.equal(records[0]?.input, hashText("1 + 1"));
   assert.equal(records[0]?.key, hashText("2"));
   assert.equal(records[1]?.key, null);
+  // The practice plan carries only its own case keys.
   assert.deepEqual(config.evaluation.cases, config.cases.map((entry) => entry.key).sort());
+  assert.equal(config.allCases.length, 4);
 });
 
 test("a bad setting is refused at its line", () => {
@@ -91,7 +95,7 @@ test("a bad setting is refused at its line", () => {
 });
 
 test("an unknown setting is refused at its line", () => {
-  const error = refusal({ "molabel.toml": `${CONFIG}\n`.replace("held_out", "hold_out") });
+  const error = refusal({ "molabel.toml": `${CONFIG}\n`.replace("concurrency", "hold_out") });
   assert.equal(error.message, "molabel.toml:4: unknown setting hold_out");
 });
 
@@ -144,12 +148,13 @@ test("a repeated case id is refused", () => {
   assert.equal(error.message, "cases.jsonl:6: case c1 is already defined on line 1");
 });
 
-test("held_out must name cases that exist", () => {
+test("a keys file must name cases that exist", () => {
   const error = refusal({
-    "molabel.toml": CONFIG.replace('["c3"]', '["c3", "c9"]'),
+    "molabel.toml": CONFIG.replace("concurrency = 4", 'keys = "keys.jsonl"'),
     "cases.jsonl": CASES,
+    "keys.jsonl": '{"id": "c9", "key": "9"}',
   });
-  assert.equal(error.message, "molabel.toml:4: held_out names c9, which is not a case");
+  assert.equal(error.message, "keys.jsonl:1: names case c9, which the cases file does not have");
 });
 
 const CHECKS = [
@@ -187,23 +192,23 @@ test("a bad check is refused at its line", () => {
     refusal({ "molabel.toml": (CONFIG + CHECKS).replace(from, to), ...cases }).message;
   assert.equal(
     refused('stage = "answer"', 'stage = "notes"'),
-    'molabel.toml:12: checks.correct.stage must name a declared stage, "*" or a list of declared stages',
+    'molabel.toml:15: checks.correct.stage must name a declared stage, "*" or a list of declared stages',
   );
   assert.equal(
     refused('type = "equals"', 'type = "regex"'),
-    'molabel.toml:13: checks.correct.type must be "contains", "equals", "json" or "command"',
+    'molabel.toml:16: checks.correct.type must be "contains", "equals", "json" or "command"',
   );
   assert.equal(
     refused("key = true", 'value = "2"\nkey = true'),
-    "molabel.toml:11: checks.correct needs exactly one of key = true or value",
+    "molabel.toml:14: checks.correct needs exactly one of key = true or value",
   );
   assert.equal(
     refused("key = true", 'fields = ["a"]'),
-    "molabel.toml:14: fields does not apply to a equals check",
+    "molabel.toml:17: fields does not apply to a equals check",
   );
   assert.equal(
     refused('type = "equals"', 'type = "command"'),
-    "molabel.toml:11: checks.correct needs a command",
+    "molabel.toml:14: checks.correct needs a command",
   );
 });
 
@@ -212,15 +217,15 @@ test("a bad claim is refused at its line", () => {
     refusal({ "molabel.toml": (CONFIG + CHECKS).replace(from, to), "cases.jsonl": CASES }).message;
   assert.equal(
     refused('measure = "correct"', 'measure = "speed"'),
-    "molabel.toml:18: measure speed is not a check",
+    "molabel.toml:21: measure speed is not a check",
   );
   assert.equal(
     refused('right = "sloppy"', 'right = "careful"'),
-    "molabel.toml:20: a claim compares two different variants",
+    "molabel.toml:23: a claim compares two different variants",
   );
   assert.equal(
     refused('right = "sloppy"', 'right = "sloppy"\nimprove_by = 2'),
-    "molabel.toml:21: improve_by must be a share from 0 to 1",
+    "molabel.toml:24: improve_by must be a share from 0 to 1",
   );
 });
 
@@ -241,6 +246,8 @@ test("inputs, setup and link are read, and variants may be left out", () => {
     'inputs = [".env", "data/local"]',
     'setup = ["node", "{project}/install.mjs"]',
     'link = ["node_modules", ".venv", "..cache", "a/..b"]',
+    "[splits]",
+    'test = "sealed"',
   ].join("\n");
   const config = inProject({ "molabel.toml": text, "cases.jsonl": CASES }, loadConfig);
   assert.deepEqual(config.inputs, [".env", "data/local"]);

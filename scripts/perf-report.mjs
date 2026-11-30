@@ -82,7 +82,7 @@ try {
   const evaluation = evaluationHash(config.evaluation);
   const store = new Store(join(project, ".molabel"));
   const contents = [];
-  const plan = makePlan(config, [], { heldOut: false, discarded: new Set() });
+  const plan = makePlan(config, [], { discarded: new Set() });
   const records = [
     ...config.cases.map((entry) => entry.record),
     plan.record,

@@ -1,4 +1,4 @@
-import { type Case, type Config, checkStages, type Variant } from "./config.ts";
+import { type Case, type Config, checkStages, PRACTICE, type Variant } from "./config.ts";
 import {
   evaluationHash,
   type Hash,
@@ -9,6 +9,16 @@ import {
   type TrialRecord,
 } from "./records.ts";
 import type { Store } from "./store.ts";
+
+/** Stored plans whose slots are reachable from the current cases of one split. */
+export function splitPlans(config: Config, store: Store | null) {
+  const cases = new Set(config.cases.map((entry) => entry.key));
+  return (store?.list("plan") ?? []).filter(
+    ({ record }) =>
+      (record.split ?? PRACTICE) === config.split &&
+      record.slots.every((slot) => cases.has(slot.case)),
+  );
+}
 
 /** A trial whose attempts all failed is tried at most this many times in all. */
 export const MAX_ATTEMPTS = 3;
@@ -40,8 +50,6 @@ export interface Plan {
   readonly evaluation: Hash;
   readonly variants: readonly Variant[];
   readonly cases: readonly Case[];
-  /** Held-out cases left out because the run was not asked to include them. */
-  readonly heldOutLeftOut: number;
   readonly trials: TrialCounts;
   readonly tasks: readonly Task[];
 }
@@ -85,10 +93,11 @@ export function finishedTrials<T extends { readonly key: Hash; readonly record: 
 export function makePlan(
   config: Config,
   stored: readonly TrialRecord[],
-  options: { readonly heldOut: boolean; readonly discarded: ReadonlySet<Hash> },
+  options: { readonly discarded: ReadonlySet<Hash> },
 ): Plan {
   const evaluation = evaluationHash(config.evaluation);
-  const cases = config.cases.filter((entry) => options.heldOut || !entry.record.heldOut);
+  // The config holds one split's cases, so a plan is of one split.
+  const cases = config.cases;
 
   const attempts = new Map<string, { latest: number; finished: boolean; failed: number }>();
   for (const trial of stored) {
@@ -143,6 +152,7 @@ export function makePlan(
   const record: PlanRecord = {
     v: RECORD_VERSION,
     kind: "plan",
+    ...(config.split === PRACTICE ? {} : { split: config.split }),
     evaluation: config.evaluation,
     variants: config.variants.map((variant) => variant.key),
     slots,
@@ -154,7 +164,6 @@ export function makePlan(
     evaluation,
     variants: config.variants,
     cases,
-    heldOutLeftOut: config.cases.length - cases.length,
     trials: { total, done, toRun: total - done - toRetry - exhausted, toRetry, exhausted },
     tasks,
   };

@@ -48,7 +48,7 @@ export async function fixtureReference(
   try {
     const config = modules.loadConfig(project);
     const evaluation = modules.evaluationHash(config.evaluation);
-    const plan = modules.makePlan(config, [], { heldOut: false, discarded: new Set() });
+    const plan = modules.makePlan(config, [], { discarded: new Set() });
     const store = new modules.Store(join(project, ".molabel"));
     try {
       const contents: string[] = [];
@@ -61,9 +61,6 @@ export async function fixtureReference(
       ];
       for (const variant of config.variants) {
         for (const entry of config.cases) {
-          if (entry.record.heldOut) {
-            continue;
-          }
           const text = answer(entry.input, variant.name === "careful");
           const outputs = [text, JSON.stringify({ carries: 0 })].map(
             (content): import("./records.ts").OutputRecord => ({
@@ -94,12 +91,9 @@ export async function fixtureReference(
       }
       store.commit({ contents, records });
       await modules.grade(config, project, store);
-      const first = modules.makeReport(config, store, { heldOut: false });
+      const first = modules.makeReport(config, store);
       store.commit({ records: first.toRecord });
-      const report = modules.reportText(
-        modules.makeReport(config, store, { heldOut: false }),
-        config,
-      );
+      const report = modules.reportText(modules.makeReport(config, store), config);
       const keys = store
         .all()
         .map((entry) => `${entry.record.kind} ${entry.key}`)

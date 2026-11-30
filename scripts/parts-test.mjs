@@ -79,7 +79,7 @@ try {
     join(project, "cases.jsonl"),
     cases.map((entry) => JSON.stringify(entry)).join("\n"),
   );
-  const inRun = cases.filter((entry) => entry.heldOut !== true);
+  const inRun = cases.filter((entry) => entry.split === undefined);
   const withParts = inRun.filter((entry) => entry.parts !== undefined);
   const partCount = withParts.reduce((sum, entry) => sum + entry.parts.digits.length, 0);
   const molabel = (...args) =>

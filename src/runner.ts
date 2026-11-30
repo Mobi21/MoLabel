@@ -2,7 +2,13 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Config, OWN_MEASUREMENT, PROJECT_PLACEHOLDER, type Variant } from "./config.ts";
+import {
+  type Config,
+  OWN_MEASUREMENT,
+  PROJECT_PLACEHOLDER,
+  trialExposure,
+  type Variant,
+} from "./config.ts";
 import type { Plan, Task } from "./plan.ts";
 import {
   canonicalJson,
@@ -333,6 +339,7 @@ export async function runTrial(
     const trial: TrialRecord = {
       v: RECORD_VERSION,
       kind: "trial",
+      ...trialExposure(config),
       variant: task.variant.key,
       case: task.case.key,
       n: task.n,

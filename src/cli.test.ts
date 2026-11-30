@@ -52,7 +52,7 @@ test("run prints the plan and runs nothing", async () => {
   await withProject(project(), async (directory) => {
     const result = await runCli(["run"], { cwd: directory });
     assert.equal(result.exitCode, EXIT_OK);
-    assert.match(result.stdout, /2 variants \(careful, sloppy\), 2 cases \(1 held out, left out\)/);
+    assert.match(result.stdout, /2 variants \(careful, sloppy\), 2 cases\n/);
     assert.match(result.stdout, /Expected slots: 2 \(family, case, trial, stage\)/);
     assert.match(result.stdout, /Trials: 4 in all, 0 done, 4 to run, 0 to retry/);
     assert.match(result.stdout, /Nothing was run\. Add --go to run 4 trials\./);
@@ -97,20 +97,22 @@ test("--json prints the same facts", async () => {
       json.variants.map((variant: { name: string }) => variant.name),
       ["careful", "sloppy"],
     );
-    assert.deepEqual(json.cases, { included: 2, heldOutLeftOut: 1 });
+    assert.deepEqual(json.cases, { included: 2 });
     assert.equal(json.slots, 2);
     assert.deepEqual(json.trials, { total: 4, done: 4, toRun: 0, toRetry: 0, exhausted: 0 });
     assert.equal(json.ran, null);
   });
 });
 
-test("--held-out adds the held-out cases to the plan", async () => {
+test("--split plans that split alone, and a sealed one needs --unseal", async () => {
   await withProject(project(), async (directory) => {
+    const refused = await runCli(["run", "--split", "test", "--json"], { cwd: directory });
+    assert.equal(refused.exitCode, EXIT_USAGE);
     const json = JSON.parse(
-      (await runCli(["run", "--held-out", "--json"], { cwd: directory })).stdout,
+      (await runCli(["run", "--split", "test", "--unseal", "--json"], { cwd: directory })).stdout,
     );
-    assert.deepEqual(json.cases, { included: 3, heldOutLeftOut: 0 });
-    assert.equal(json.trials.total, 6);
+    assert.deepEqual(json.cases, { included: 1 });
+    assert.equal(json.trials.total, 2);
   });
 });
 

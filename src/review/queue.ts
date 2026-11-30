@@ -1,5 +1,5 @@
 import type { Config } from "../config.ts";
-import { gradedTrials, type Wanted, wantedVerdict } from "../grade.ts";
+import { gradedTrials, splitContext, type Wanted, wantedVerdict } from "../grade.ts";
 import { isPerson, itemKey, type PersonCheck, personAnswers, pickSlot } from "../person.ts";
 import { discardedTrials } from "../plan.ts";
 import {
@@ -80,7 +80,10 @@ export function buildQueue(
           (entry) =>
             entry?.trial.record.stages.find((stage) => stage.name === check.stage)?.output ?? null,
         );
-        const context = check.test.key ? first.case.record.key : null;
+        const context = splitContext(
+          first.case.record.split,
+          check.test.key ? first.case.record.key : null,
+        );
         const slot = pickSlot(check, outputs, context);
         if (slot.identical || slot.distinct.length < 2 || byItem.has(slot.item)) {
           continue;
@@ -93,7 +96,13 @@ export function buildQueue(
           id: slot.item.slice(0, 16),
           item: slot.item,
           check,
-          base: { v: RECORD_VERSION, kind: "verdict", check: check.key, context },
+          base: {
+            v: RECORD_VERSION,
+            kind: "verdict",
+            case: first.case.key,
+            check: check.key,
+            context,
+          },
           outputs: shown as Shown[],
           key: check.test.key ? first.case.expected : null,
         });
@@ -124,6 +133,7 @@ export function buildQueue(
         base: {
           v: RECORD_VERSION,
           kind: "verdict",
+          case: testCase.key,
           check: wanted.verdict.check,
           context: wanted.verdict.context,
         },

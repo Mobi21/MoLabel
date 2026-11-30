@@ -5,7 +5,7 @@ import { SAMPLES } from "./samples.test-data.ts";
 
 // Pinned keys. A change here means stored records would no longer be found under their old names.
 const PINNED: Record<string, string> = {
-  case: "63d40e40ab82713e1c7bff0f17bef511aa8428c2633ee6087a4a2849cedadccd",
+  case: "691718e6ec2ad53edccb49ba352ac807b8c3a816a4bda55a9712afe7943bc7fb",
   variant: "7b903464c39927eda0c45682bb6982e43b2adb235f3b1fa9e518ad8947004aad",
   output: "f63cc8edc5a9c1247aae0654480b537b553d1ba28616d628cb7bc5c6d157373e",
   trial: "f43939e737d896d07460b5e498a2533b4c5dd7b9e72a3a01b361456a43e9f00b",
@@ -21,6 +21,7 @@ const PINNED: Record<string, string> = {
   calibration: "94571a9402a1904e4d0c8b98ccaf4555b2c47c66ab5ec42c9c676a3a831eea75",
   usage: "1e6a623dbb8e3a2f14b1111262acd9a778deebc5fd0f2ee5e8b33435ceb88f90",
   review: "1d28b2e8b7f524e0568129734fb393a92eb6d3d9b9e152ff3caeed82ed70a70d",
+  unseal: "e0e5f2487290b4f600c2ee454f45132e13105484fb957ff6d252d36b0599a9fc",
 };
 
 test("a verdict's revision is part of its key, and one without keeps its old key", () => {
@@ -75,7 +76,7 @@ test("editing a case makes a new record under the same id", () => {
   const edits = [
     { input: "6".repeat(64) },
     { key: null },
-    { heldOut: true },
+    { split: "test" },
     { family: "other" },
     { group: "other" },
   ];

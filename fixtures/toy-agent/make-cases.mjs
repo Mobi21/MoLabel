@@ -1,5 +1,5 @@
-// Writes cases.jsonl: 50 two-digit additions in 12 groups of unequal size, plus 4 held-out
-// cases. Exactly 10 of the 50 need a carry, which is where the "sloppy" variant goes wrong.
+// Writes cases.jsonl: 50 two-digit additions in 12 groups of unequal size, plus 4 cases in
+// the sealed test split. Exactly 10 of the 50 need a carry, which is where the "sloppy" variant goes wrong.
 // Deterministic: running it again writes the same file.
 //
 //   node fixtures/toy-agent/make-cases.mjs
@@ -47,7 +47,7 @@ for (let held = 1; held <= 4; held += 1) {
     group,
     input: `${a} + ${b}`,
     key: String(a + b),
-    heldOut: true,
+    split: "test",
   });
 }
 

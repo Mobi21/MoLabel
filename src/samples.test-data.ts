@@ -12,7 +12,6 @@ export const SAMPLES: readonly AnyRecord[] = [
     id: "refund-01",
     family: "refund",
     group: "billing",
-    heldOut: false,
     input: h("a"),
     key: h("b"),
   },
@@ -136,4 +135,5 @@ export const SAMPLES: readonly AnyRecord[] = [
     checks: [h("5")],
     at: "2026-11-28T12:00:00.000Z",
   },
+  { v, kind: "unseal", split: "test", command: "report", at: "2026-11-29T12:00:00.000Z" },
 ];

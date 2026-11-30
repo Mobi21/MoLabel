@@ -155,7 +155,7 @@ writeFileSync(process.env.MOLABEL_ANSWER_FILE, JSON.stringify(answers));
   );
   const config = loadConfig(directory);
   const evaluation = evaluationHash(config.evaluation);
-  const plan = makePlan(config, [], { heldOut: false, discarded: new Set() });
+  const plan = makePlan(config, [], { discarded: new Set() });
   const store = new Store(join(directory, ".molabel"));
   const contents = [];
   const records = [

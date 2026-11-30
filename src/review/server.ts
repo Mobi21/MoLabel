@@ -147,6 +147,8 @@ export async function startReview(options: ReviewOptions): Promise<ReviewSession
   const session: ReviewRecord = {
     v: RECORD_VERSION,
     kind: "review",
+    split: config.split,
+    cases: config.cases.map((entry) => entry.key),
     reviewer,
     seed,
     checks: [...new Set(order.map((item) => item.check.key))],

@@ -35,6 +35,9 @@ export function configText(options: {
     `timeout = ${options.timeout ?? 30}`,
     `concurrency = ${options.concurrency ?? 2}`,
     "",
+    "[splits]",
+    'test = "sealed"',
+    "",
     "[variants.careful]",
     "carry = true",
     "",
@@ -48,5 +51,5 @@ export const SECRET_KEY = "planted-key-7f3a9c";
 export const CASES_TEXT = [
   JSON.stringify({ id: "c1", input: "1 + 1", key: SECRET_KEY, family: "f", group: "g" }),
   JSON.stringify({ id: "c2", input: "2 + 2", key: "4", family: "f", group: "g" }),
-  JSON.stringify({ id: "c3", input: "3 + 3", key: "6", heldOut: true }),
+  JSON.stringify({ id: "c3", input: "3 + 3", key: "6", split: "test" }),
 ].join("\n");

@@ -68,6 +68,7 @@ When another harness already graded the cases, write its verdicts as JSON Lines 
 ## Rules
 
 - Never edit or delete `.molabel/`. It is the store, and it is append-only.
+- Never pass `--unseal`, and never move cases between splits to change a result. Work on `practice`; a person decides when a sealed split is opened, and every opening is recorded.
 - Never lower `improve_by` or `regress_by`, change a claim, drop cases, or swap `left` and `right` to get a different answer.
 - Never weaken a known-answer file, or remove items a judge gets wrong, to make a judge pass.
 - Never pass a key to the run command, and never put an API key in `molabel.toml`; routes name an environment variable with `key_env`.
@@ -94,3 +95,4 @@ When another harness already graded the cases, write its verdicts as JSON Lines 
 - `molabel doctor`, `molabel calibrate`, `molabel run --go`, `molabel grade`
 - `molabel compare <ref>`, `molabel gate`, `molabel export`
 - `molabel import <file>`
+- `run`, `grade`, `report`, `gate`, `status`, `review`, `gold`, `calibrate`, `import`, `export` and `compare` accept `--split <name>`. The default is `practice`.

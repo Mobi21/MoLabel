@@ -14,6 +14,8 @@ export interface Detected {
   readonly entry: string | null;
   /** An existing JSON Lines file of cases or evals, relative to the project, or null. */
   readonly cases: string | null;
+  /** The splits other than practice that the cases file's lines name, sorted. */
+  readonly splits: readonly string[];
   /** A folder that looks like it holds cases or evals but no JSON Lines file. */
   readonly casesFolder: string | null;
 }
@@ -95,6 +97,28 @@ function walk(root: string): { files: string[]; folders: string[] } {
 
 const posix = (path: string): string => path.split(sep).join("/");
 
+/** The splits other than practice a cases file's lines name. A line that is not JSON names none. */
+function splitsIn(file: string): string[] {
+  const names = new Set<string>();
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  for (const line of text.split(/\r?\n/)) {
+    try {
+      const split = (JSON.parse(line) as { split?: unknown }).split;
+      if (typeof split === "string" && split !== "" && split !== "practice") {
+        names.add(split);
+      }
+    } catch {
+      // Not a case line; status names what is wrong with the file.
+    }
+  }
+  return [...names].sort();
+}
+
 /** Finds the language, package manager, an entry file and existing cases. Reads only. */
 export function detect(project: string): Detected {
   const has = (name: string) => existsSync(join(project, name));
@@ -161,7 +185,15 @@ export function detect(project: string): Detected {
           .map((folder) => posix(relative(project, folder)))
           .find((path) => CASES_FOLDER.test(path.split("/").at(-1) as string)) ?? null)
       : null;
-  return { language, packageManager, git: findRepo(project) !== null, entry, cases, casesFolder };
+  return {
+    language,
+    packageManager,
+    git: findRepo(project) !== null,
+    entry,
+    cases,
+    splits: cases === null ? [] : splitsIn(join(project, cases)),
+    casesFolder,
+  };
 }
 
 /** The command that runs `entry`, for its language. */
@@ -244,6 +276,16 @@ function starter(found: Detected, casesFile: string): { text: string; marks: Mar
     "# No step ever waits for a person.",
     'people = "none"',
     "",
+    ...(found.splits.length === 0
+      ? []
+      : [
+          "# The splits your cases name besides practice. A sealed split is kept for a final",
+          "# check: a command opens it only with --split <name> --unseal, and each opening is",
+          '# recorded. Make a split "open" if you tune on it.',
+          "[splits]",
+          ...found.splits.map((name) => `${name} = "sealed"`),
+          "",
+        ]),
     "# What you compare: each variant's settings reach run as MOLABEL_SETTINGS.",
     "[variants.baseline]",
     fill("setting", 'what the baseline sets, such as model = "small-model"'),

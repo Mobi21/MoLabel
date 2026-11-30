@@ -14,8 +14,8 @@ export type Json =
   | { readonly [key: string]: Json };
 
 /**
- * One input to the system under test. Editing a case's input, key, family, group or held-out
- * flag makes a new record, so results from the old version are never mistaken for the new.
+ * One input to the system under test. Editing a case's input, key, family, group, stages or
+ * split makes a new record, so results from the old version are never mistaken for the new.
  */
 export interface CaseRecord {
   readonly v: number;
@@ -25,7 +25,11 @@ export interface CaseRecord {
   readonly family: string;
   /** Families that are not independent of each other share a group. */
   readonly group: string;
-  readonly heldOut: boolean;
+  /**
+   * The split the case belongs to, such as "test". Absent for a case in the practice split,
+   * and then left out of the key.
+   */
+  readonly split?: string;
   readonly input: Hash;
   /** The expected answer. Stored apart from the input and never given to the run command. */
   readonly key: Hash | null;
@@ -74,6 +78,8 @@ export interface TrialStage {
 export interface TrialRecord {
   readonly v: number;
   readonly kind: "trial";
+  /** Named split open when this trial ran or was imported, retained if the project later seals it. */
+  readonly ranOpenOn?: string;
   readonly variant: Hash;
   /** Key of the case record, so a trial belongs to one version of its case. */
   readonly case: Hash;
@@ -132,6 +138,8 @@ export type VerdictValue =
 export interface VerdictRecord {
   readonly v: number;
   readonly kind: "verdict";
+  /** Case that supplied the grading item. Provenance is separate from item identity. */
+  readonly case?: Hash;
   readonly check: Hash;
   /** In the order they were shown. More than one for a comparison. */
   readonly outputs: readonly Hash[];
@@ -199,7 +207,7 @@ export interface ClaimRecord {
 export type EvaluationSettings = {
   readonly run: readonly string[];
   readonly stages: readonly string[];
-  /** Keys of every case record in the config, held-out ones included, sorted. */
+  /** Sorted case keys of this plan's split. */
   readonly cases: readonly Hash[];
   /** Keys of the check records. Empty until checks exist. */
   readonly checks: readonly Hash[];
@@ -223,6 +231,7 @@ export type PlanSlot = {
 export interface PlanRecord {
   readonly v: number;
   readonly kind: "plan";
+  readonly split?: string;
   readonly evaluation: EvaluationSettings;
   /** Keys of the variant records, in config order. */
   readonly variants: readonly Hash[];
@@ -254,6 +263,11 @@ export interface DecisionRecord {
   readonly v: number;
   readonly kind: "decision";
   readonly plan: Hash;
+  /**
+   * The split the plan is of, when it is not practice, so looks are counted per split. Part of
+   * the key when set.
+   */
+  readonly split?: string;
   /** Key of the check the comparison is measured by. */
   readonly check: Hash;
   /**
@@ -305,6 +319,7 @@ export interface DiscardRecord {
 export interface CalibrationRecord {
   readonly v: number;
   readonly kind: "calibration";
+  readonly split?: string;
   readonly grader: Hash;
   /** Hash of the known-answer items file as read. */
   readonly known: Hash;
@@ -323,6 +338,8 @@ export interface CalibrationRecord {
 export interface UsageRecord {
   readonly v: number;
   readonly kind: "usage";
+  readonly split?: string;
+  readonly cases?: readonly Hash[];
   readonly grader: Hash;
   /** Hash of the prompt sent. */
   readonly prompt: Hash;
@@ -340,12 +357,28 @@ export interface UsageRecord {
 }
 
 /**
+ * One opening of a sealed split: a command run with `--split <name> --unseal`, and when. Each
+ * opening is a look at a set kept for a final check, so status and the report count them.
+ */
+export interface UnsealRecord {
+  readonly v: number;
+  readonly kind: "unseal";
+  readonly id?: string;
+  readonly split: string;
+  /** The command that opened it, such as "report". */
+  readonly command: string;
+  readonly at: string;
+}
+
+/**
  * One `molabel review` session: who reviewed and the seed its queue was shuffled with, so the
  * order shown can be replayed.
  */
 export interface ReviewRecord {
   readonly v: number;
   readonly kind: "review";
+  readonly split?: string;
+  readonly cases?: readonly Hash[];
   readonly reviewer: string;
   readonly seed: number;
   /** Keys of the person checks the queue held. */
@@ -369,7 +402,8 @@ export type AnyRecord =
   | DiscardRecord
   | CalibrationRecord
   | UsageRecord
-  | ReviewRecord;
+  | ReviewRecord
+  | UnsealRecord;
 
 export type RecordKind = AnyRecord["kind"];
 export type RecordOf<K extends RecordKind> = Extract<AnyRecord, { kind: K }>;
@@ -391,6 +425,7 @@ export const RECORD_KINDS: readonly RecordKind[] = [
   "calibration",
   "usage",
   "review",
+  "unseal",
 ];
 
 /** JSON with object keys sorted, so equal values always give equal text. */
@@ -428,11 +463,12 @@ function identityOf(record: AnyRecord): Json {
         id: record.id,
         family: record.family,
         group: record.group,
-        heldOut: record.heldOut,
         input: record.input,
         key: record.key,
       };
-      return record.stages === undefined ? identity : { ...identity, stages: [...record.stages] };
+      const staged =
+        record.stages === undefined ? identity : { ...identity, stages: [...record.stages] };
+      return record.split === undefined ? staged : { ...staged, split: record.split };
     }
     case "variant":
       return { settings: record.settings, tree: record.tree };
@@ -486,6 +522,7 @@ function identityOf(record: AnyRecord): Json {
       };
     case "plan": {
       const plan = {
+        ...(record.split === undefined ? {} : { split: record.split }),
         evaluation: record.evaluation,
         variants: record.variants,
         slots: record.slots,
@@ -504,6 +541,7 @@ function identityOf(record: AnyRecord): Json {
         right: record.right,
         evaluation: record.evaluation,
         read: record.read,
+        ...(record.split === undefined ? {} : { split: record.split }),
       };
     }
     case "discard":
@@ -516,6 +554,13 @@ function identityOf(record: AnyRecord): Json {
         : { grader: record.grader, prompt: record.prompt, at: record.at, call: record.call };
     case "review":
       return { reviewer: record.reviewer, seed: record.seed, checks: record.checks, at: record.at };
+    case "unseal":
+      return {
+        split: record.split,
+        command: record.command,
+        at: record.at,
+        ...(record.id === undefined ? {} : { id: record.id }),
+      };
   }
 }
 

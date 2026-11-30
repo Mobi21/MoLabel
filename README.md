@@ -48,20 +48,20 @@ molabel status             what blocks a final decision, and the command to run 
 molabel status --json      the same as a list an agent can follow
 molabel run                print the plan: what is stored and what is left to run
 molabel run --go           run what is left; the same command resumes after a stop
-molabel run --held-out     include held-out cases
+molabel run --split <name>  work on that split's cases; every command below that grades or reads takes --split
 molabel run --json         the same facts as JSON
 molabel grade              answer the checks the stored trials are missing; runs no trial
 molabel grade --json       the same facts as JSON
 molabel import <file>      store verdicts graded elsewhere, from JSON Lines rows; --json for JSON
 molabel report             each claim's decision, then pass rates and measurement means
-molabel report --held-out  include held-out cases
+molabel report --unseal    with --split, open a sealed split; each opening is recorded
 molabel report --json      the same facts as JSON
 molabel compare main       run the cases on the working tree and on a git ref, grade both, decide each check
-molabel compare main --variant <name>  both sides with that variant's settings; also --held-out, --json
+molabel compare main --variant <name>  both sides with that variant's settings; also --split, --json
 molabel clean              remove the git worktrees compare keeps
 molabel gate               exit 3 when a claim's final result is worse; for CI
 molabel gate --strict      also exit 6 when the evaluation did not complete; --json for JSON
-molabel export             every stored record as JSON Lines; --out <file> writes a file
+molabel export             the selected split's history as JSON Lines; --out <file> writes a file
 molabel export --markdown  the report as Markdown for a pull request
 molabel review             serve the local page where a person answers the person checks
 molabel review --open      also open it in the browser; --reviewer <name>, --seed <n>, --limit <n>
@@ -92,11 +92,11 @@ molabel --help             this list
 
 ## Cases and the run command
 
-A case is one line of the cases file, as JSON: `id` and `input`, and optionally `key` (the right answer, which the run command never sees), `family` (related cases share one) and `group` (families that are not independent share one). `heldOut: true` keeps a case out of every run unless `--held-out` is given. `stages`, a list of declared stage names in declared order, says which stages this case has, for projects whose cases differ, such as one request or several: the run command writes only those, and a check on a stage the case does not have gives "does not apply" with no command run and no judge or person asked, so the claim leaves that case out. A case without `stages` has every stage. An unknown name, an empty list, a repeat or the wrong order is an error naming the line. Editing a case's `stages` makes it a new case, so its trials run again; listing every stage is also a different case from leaving `stages` out. A judge whose check applies to no case is never asked and needs no `molabel calibrate`.
+A case is one line of the cases file, as JSON: `id` and `input`, and optionally `key` (the right answer, which the run command never sees), `family` (related cases share one) and `group` (families that are not independent share one). `split` names the split the case is in, `practice` when it names none; see "Practice, test and sealed splits". `stages`, a list of declared stage names in declared order, says which stages this case has, for projects whose cases differ, such as one request or several: the run command writes only those, and a check on a stage the case does not have gives "does not apply" with no command run and no judge or person asked, so the claim leaves that case out. A case without `stages` has every stage. An unknown name, an empty list, a repeat or the wrong order is an error naming the line. Editing a case's `stages` makes it a new case, so its trials run again; listing every stage is also a different case from leaving `stages` out. A judge whose check applies to no case is never asked and needs no `molabel calibrate`.
 
 A check's `stage` may also be `"*"`, every declared stage, or a list of declared stages in declared order. Such a check has one slot for each of its stages that a case has, each graded as a check on that stage alone would be, with parts, scores and `na` as usual. A claim on it averages a case's stages, then the case's repeats and cases as always, so with one stage per request of a conversation, lines average into requests and requests into the case. A person check reads one stage.
 
-`run` is the command that runs your system on one case, as a list, started without a shell. Each trial runs it in a fresh empty folder, with `{project}` in the command replaced by your project's folder. It gets `MOLABEL_INPUT`, a file holding the case's input; `MOLABEL_OUTPUT`, a folder to write one file per stage into, named after the stage; `MOLABEL_SETTINGS`, the variant's settings as JSON; `MOLABEL_CASE` and `MOLABEL_TRIAL`; and `MOLABEL_STAGES`, the stages this case has as a JSON list. A trial that exits 0 with every stage its case has is complete; writing a stage the case does not have fails it. One that crashes or times out is failed and is retried up to 3 attempts in all. Other settings: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4) and `held_out`, a list of case ids.
+`run` is the command that runs your system on one case, as a list, started without a shell. Each trial runs it in a fresh empty folder, with `{project}` in the command replaced by your project's folder. It gets `MOLABEL_INPUT`, a file holding the case's input; `MOLABEL_OUTPUT`, a folder to write one file per stage into, named after the stage; `MOLABEL_SETTINGS`, the variant's settings as JSON; `MOLABEL_CASE` and `MOLABEL_TRIAL`; and `MOLABEL_STAGES`, the stages this case has as a JSON list. A trial that exits 0 with every stage its case has is complete; writing a stage the case does not have fails it. One that crashes or times out is failed and is retried up to 3 attempts in all. Other settings: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4).
 
 Each `[variants.<name>]` table holds the settings that variant changes, which reach the run command as `MOLABEL_SETTINGS`. `run`, `grade` and `report` need at least one variant, and a claim compares two.
 
@@ -164,6 +164,24 @@ What the runner does not do:
 
 In CI, `molabel gate` fails with exit code 3 when a claim's final result is worse. Weak, unfinished and "cannot tell" results pass, and it prints each one with its reason. `molabel gate --strict` also fails, with code 6, when the evaluation did not complete for a claim: no saved plan, trials or grading unfinished, too many results missing, a judge not checked, or a weak "worse". A final "cannot tell" for any other reason passes it. `gate` stores nothing, while `report` stores the first final result it reaches, so a gate in CI never counts as a look. `gate --strict` judges claims, so when every claim's check applies to no case it passes even if trials failed, and `molabel status` still reports those failed trials.
 
+## Practice, test and sealed splits
+
+Keep the cases you tune on apart from the ones you check with. A case may name a `split`; one that names none is in `practice`. Declare every other split and its access in `molabel.toml`:
+
+```toml
+[splits]
+test = "open"
+final = "sealed"
+```
+
+Every command that runs, grades or reads results works on one split, `practice` unless `--split <name>` names another: `run`, `grade`, `report`, `status`, `gate`, `export`, `review`, `gold`, `calibrate`, `import` and `compare`. A plan, its claims and their looks belong to one split, so a report on practice never mixes in test cases, and the final results counted for a comparison are those of its split. A saved plan lists only its split's case keys. Trials share the same comparison settings when the runner protocol, command and stages match.
+
+A sealed split is kept for a final check. A command opens it only with `--split <name> --unseal`; without `--unseal` it is refused, and `--unseal` on an open split is refused too. Trials run while a named split is open remain usable if it is sealed. Status and report show how many trials ran and how many were imported while it was open. Each opening records a unique id, the command and the time. Both `status` and `report` say "sealed split final was opened 3 times". `status` never gives a command that opens a sealed split: deciding to open it is a person's call.
+
+`import` places a row only in the split it names: a row whose case is in another split is refused with its line and the `--split` that would take it. `export` writes only the named split's cases, trials, outputs and verdicts, and the plans and looks of that split. Removing a case from the config preserves its export history. Assigning the case to another split excludes its history from its former split's export.
+
+Keys may live in their own file, `keys = "keys.jsonl"` at the top of `molabel.toml`, one `{"id": "...", "key": "..."}` per line; a case may not have a key in both. The run command gets one case's input through `MOLABEL_INPUT` and nothing else of the cases or keys files: no key, part, context or other case reaches its arguments, environment or working folder. It is still not sandboxed: it runs as you and can read any file you can, the cases and keys files included.
+
 ## AI judges
 
 A check can be answered by a model instead of code:
@@ -211,7 +229,7 @@ A person can also compare variants directly. With `answer = "pick"` (and `varian
 
 A judged check can name the person check it should agree with, `agrees_with = "<check>"`, and the report then says how often the judge matches the person on the same outputs, with a 95% Wilson interval, and each kind of disagreement.
 
-`molabel gold` writes each person check's settled answers (the latest answer to each item, leaving out "cannot say") to `gold/<check>.jsonl`, one line per item, in the same bytes every time. Commit it. A pass or fail gold file works as a judge's `known` file, to test a judge on people's answers.
+`molabel gold` writes each person check's settled answers (the latest answer to each item, leaving out "cannot say") to `gold/<check>.jsonl` for practice or `gold/split-<name>/<check>.jsonl` for another split, one line per item, in the same bytes every time. A named split travels with each gold row, including when you use `--out`. Calibration rejects rows tagged for another split. Commit it. A pass or fail gold file works as a judge's `known` file, to test a judge on people's answers.
 
 The page never receives a variant's name or id, a route, a trial number or a file path. List words to hide in `mask = ["word", ...]` at the top of `molabel.toml`. An output's content can still give its variant away: MoLabel only makes sure it does not say.
 
@@ -285,6 +303,7 @@ npm run check:stages
 npm run check:parts
 npm run check:import
 npm run check:import-large
+npm run check:splits
 npm run perf:store
 npm run perf:run
 npm run perf:report      # -- 2400 for 24,000 verdicts

@@ -38,10 +38,8 @@ export interface JudgeCheck extends Check {
 }
 
 /**
- * Whether a judge must pass its check: its check applies to a case whose verdicts can be asked
- * for. Those are the cases a plan includes, held-out ones only when `heldOut` is set, and any
- * held-out case that already has a trial MoLabel ran, since `grade` grades every finished trial
- * it ran. A judge
+ * Whether a judge must pass its check: its check applies to a case of the config's split whose
+ * verdicts can be asked for. A judge
  * whose check applies to none of them is never asked, so it needs no check. A judge is never
  * asked about an imported trial either, so a case is not askable when every slot the config
  * gives it now, each variant's repeats 1 to `trials` under the current trial evaluation, holds
@@ -52,12 +50,7 @@ export function judgeNeeded(
   check: Check,
   config: Pick<Config, "cases"> & Partial<Pick<Config, "variants" | "trials" | "evaluation">>,
   trials: readonly Pick<TrialRecord, "case" | "variant" | "n" | "source" | "evaluation">[],
-  heldOut: boolean,
 ): boolean {
-  // Only a trial MoLabel ran is graded; an imported one, of any evaluation, never is.
-  const ran = new Set(
-    trials.filter((trial) => trial.source === undefined).map((trial) => trial.case),
-  );
   const variants = new Set((config.variants ?? []).map((variant) => variant.key));
   const current = config.evaluation === undefined ? null : evaluationHash(config.evaluation);
   const imported = new Map<Hash, Set<string>>();
@@ -75,9 +68,7 @@ export function judgeNeeded(
   }
   const slotsPerCase = variants.size * (config.trials ?? 1);
   const askable = config.cases.filter(
-    (testCase) =>
-      (!testCase.record.heldOut || heldOut || ran.has(testCase.key)) &&
-      !(slotsPerCase > 0 && (imported.get(testCase.key)?.size ?? 0) >= slotsPerCase),
+    (testCase) => !(slotsPerCase > 0 && (imported.get(testCase.key)?.size ?? 0) >= slotsPerCase),
   );
   if (check.test.type !== "judge" || !check.test.context) {
     return appliesToAny(check, askable);
@@ -312,6 +303,7 @@ export function readKnown(
   file: string,
   withParts?: boolean,
   withContext?: boolean,
+  split = "practice",
 ): { items: KnownItem[]; hash: Hash } {
   const text = readFileSync(file, "utf8");
   const files: string[] = [];
@@ -332,6 +324,9 @@ export function readKnown(
       unknown
     >;
     const where = `${file} line ${index + 1}`;
+    const origin = (item as { split?: unknown } | null)?.split;
+    if (origin !== undefined && origin !== split)
+      throw new Error(`${where} is gold from split ${origin}; this command works on ${split}`);
     let shown: string | undefined;
     if (context !== undefined && context_file !== undefined) {
       throw new Error(`${where} has both "context" and "context_file": give one`);
@@ -427,13 +422,17 @@ function calibrationKey(check: JudgeCheck, known: Hash): Hash {
 }
 
 /** Whether this exact judge has passed its check on the current known-answer items. */
-export function judgeStatus(check: JudgeCheck, store: Store | null): JudgeStatus {
+export function judgeStatus(
+  check: JudgeCheck,
+  store: Store | null,
+  split = "practice",
+): JudgeStatus {
   if (check.test.known === null) {
     return { state: "not checked", reason: `checks.${check.name} names no known-answer items` };
   }
   let hash: Hash;
   try {
-    hash = readKnown(check.test.known, check.parts !== null, check.test.context).hash;
+    hash = readKnown(check.test.known, check.parts !== null, check.test.context, split).hash;
   } catch (error) {
     return { state: "not checked", reason: (error as Error).message };
   }
@@ -473,13 +472,14 @@ export async function calibrate(
   store: Store,
   routes: RouteMaker,
   stop?: AbortSignal,
+  split = "practice",
 ): Promise<CalibrateResult> {
   if (check.test.known === null) {
     return { kind: "no items", reason: `checks.${check.name} names no known-answer items (known)` };
   }
   let known: { items: KnownItem[]; hash: Hash };
   try {
-    known = readKnown(check.test.known, check.parts !== null, check.test.context);
+    known = readKnown(check.test.known, check.parts !== null, check.test.context, split);
   } catch (error) {
     return { kind: "no items", reason: (error as Error).message };
   }
@@ -495,7 +495,7 @@ export async function calibrate(
     if (result.kind === "stopped") {
       return result;
     }
-    store.commit({ records: result.usage });
+    store.commit({ records: result.usage.map((call) => ({ ...call, split })) });
     if (result.kind === "limit") {
       return { kind: "limit", message: result.message };
     }
@@ -521,6 +521,7 @@ export async function calibrate(
     kind: "calibration",
     grader: check.graderKey,
     known: known.hash,
+    split,
     rule,
     yes: tally.yes,
     no: tally.no,
