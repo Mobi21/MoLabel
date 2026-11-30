@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { appliesToAny, type Check, type Config, type JudgeTest } from "./config.ts";
-import { type JudgeItem, judgePrompt, readJudgeReply } from "./judge-prompt.ts";
+import { type JudgeItem, judgePrompt, quoteFound, readJudgeReply } from "./judge-prompt.ts";
 import {
   type CalibrationRecord,
   canonicalJson,
   evaluationHash,
   type Hash,
+  hashJson,
   hashText,
   type Json,
   keyOf,
@@ -89,11 +91,9 @@ export type BatchResult =
   | { readonly kind: "stopped" };
 
 /**
- * Asks a judge about `items` in one call. A reply that holds no readable verdicts, or that
- * the route itself could not read, is asked once more. An item the reply leaves out or garbles
- * is unknown and the rest stand. A route that cannot answer, by an error, a timeout or a
- * refused login, makes every item unknown with the reason, never "no". A usage limit is
- * returned as such, so grading can pause instead.
+ * Asks a judge about `items`. For a check with `quote = true`, a "yes" whose quote is missing
+ * or not found in its output is asked once more, in one call with only those items; a "yes"
+ * that still has no quote found is unknown with the reason. A found quote goes in the note.
  */
 export async function askJudge(
   check: JudgeCheck,
@@ -101,11 +101,88 @@ export async function askJudge(
   routes: RouteMaker,
   stop?: AbortSignal,
 ): Promise<BatchResult> {
+  const first = await askBatch(check, items, routes, stop);
+  if (first.kind !== "answered" || !check.test.quote) {
+    return strip(first);
+  }
+  const unquoted = (entry: QuotedVerdict, item: JudgeItem) =>
+    entry.value.type === "yes" && (entry.quote === null || !quoteFound(entry.quote, item.output));
+  const again = items.flatMap((item, index) =>
+    unquoted(first.verdicts[index] as QuotedVerdict, item) ? [index] : [],
+  );
+  if (again.length === 0) {
+    return strip(first);
+  }
+  const retry = await askBatch(
+    check,
+    again.map((index) => items[index] as JudgeItem),
+    routes,
+    stop,
+  );
+  if (retry.kind !== "answered") {
+    return retry.kind === "stopped" ? retry : { ...retry, usage: [...first.usage, ...retry.usage] };
+  }
+  const verdicts = [...first.verdicts];
+  again.forEach((index, at) => {
+    const entry = retry.verdicts[at] as QuotedVerdict;
+    verdicts[index] = unquoted(entry, items[index] as JudgeItem)
+      ? {
+          value: {
+            type: "unknown",
+            reason: "the judge said yes twice without a quote that appears in the output",
+          },
+          note: entry.note,
+          quote: null,
+        }
+      : entry;
+  });
+  return strip({ kind: "answered", verdicts, usage: [...first.usage, ...retry.usage] });
+}
+
+interface QuotedVerdict extends ItemVerdict {
+  readonly quote: string | null;
+}
+
+type QuotedResult =
+  | { readonly kind: "answered"; readonly verdicts: QuotedVerdict[]; readonly usage: UsageRecord[] }
+  | { readonly kind: "limit"; readonly message: string; readonly usage: UsageRecord[] }
+  | { readonly kind: "stopped" };
+
+/** The verdicts as stored: a "yes" with a found quote keeps it in its note. */
+function strip(result: QuotedResult): BatchResult {
+  if (result.kind !== "answered") {
+    return result;
+  }
+  return {
+    ...result,
+    verdicts: result.verdicts.map(({ value, note, quote }) => ({
+      value,
+      note:
+        value.type === "yes" && quote !== null
+          ? `${note === null ? "" : `${note} `}Quote: "${quote}"`
+          : note,
+    })),
+  };
+}
+
+/**
+ * Asks a judge about `items` in one call. A reply that holds no readable verdicts, or that
+ * the route itself could not read, is asked once more. An item the reply leaves out or garbles
+ * is unknown and the rest stand. A route that cannot answer, by an error, a timeout or a
+ * refused login, makes every item unknown with the reason, never "no". A usage limit is
+ * returned as such, so grading can pause instead.
+ */
+async function askBatch(
+  check: JudgeCheck,
+  items: readonly JudgeItem[],
+  routes: RouteMaker,
+  stop?: AbortSignal,
+): Promise<QuotedResult> {
   const route = routes(check.test.route);
-  const prompt = judgePrompt(check.test.question, items);
+  const prompt = judgePrompt(check.test.question, items, { quote: check.test.quote });
   const usage: UsageRecord[] = [];
-  const all = (reason: string): ItemVerdict[] =>
-    items.map(() => ({ value: { type: "unknown", reason }, note: null }));
+  const all = (reason: string): QuotedVerdict[] =>
+    items.map(() => ({ value: { type: "unknown", reason }, note: null, quote: null }));
   let problem = "";
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const answer = await route.ask(prompt, {
@@ -144,7 +221,11 @@ export async function askJudge(
     if (read !== null) {
       return {
         kind: "answered",
-        verdicts: read.map((entry) => ({ value: entry.value, note: entry.reason })),
+        verdicts: read.map((entry) => ({
+          value: entry.value,
+          note: entry.reason,
+          quote: entry.quote,
+        })),
         usage,
       };
     }
@@ -158,9 +239,19 @@ export interface KnownItem extends JudgeItem {
   readonly answer: "yes" | "no";
 }
 
-/** Reads a known-answer file: one JSON object per line with `output`, `answer` and maybe `key`. */
-export function readKnown(file: string, withParts?: boolean): { items: KnownItem[]; hash: Hash } {
+/**
+ * Reads a known-answer file: one JSON object per line with `output`, `answer` and maybe `key`.
+ * For a check with context every item gives the judge's context, as `context` text or as
+ * `context_file`, a path from the known-answer file's folder; for a check without, none does.
+ * A context file's text counts toward the file's hash, so editing it checks the judge again.
+ */
+export function readKnown(
+  file: string,
+  withParts?: boolean,
+  withContext?: boolean,
+): { items: KnownItem[]; hash: Hash } {
   const text = readFileSync(file, "utf8");
+  const files: string[] = [];
   const items: KnownItem[] = [];
   text.split(/\r?\n/).forEach((line, index) => {
     if (line.trim() === "") {
@@ -172,7 +263,43 @@ export function readKnown(file: string, withParts?: boolean): { items: KnownItem
     } catch {
       throw new Error(`${file} line ${index + 1} is not JSON`);
     }
-    const { output, answer, key, part } = (item ?? {}) as Record<string, unknown>;
+    const { output, answer, key, part, context, context_file } = (item ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const where = `${file} line ${index + 1}`;
+    let shown: string | undefined;
+    if (context !== undefined && context_file !== undefined) {
+      throw new Error(`${where} has both "context" and "context_file": give one`);
+    }
+    if (context !== undefined) {
+      if (typeof context !== "string") {
+        throw new Error(`${where}: "context" must be text`);
+      }
+      shown = context;
+    }
+    if (context_file !== undefined) {
+      if (typeof context_file !== "string" || context_file === "") {
+        throw new Error(`${where}: "context_file" must be the path of a file`);
+      }
+      const path = isAbsolute(context_file) ? context_file : join(dirname(file), context_file);
+      try {
+        shown = readFileSync(path, "utf8");
+      } catch {
+        throw new Error(`${where}: cannot read the context file ${context_file}`);
+      }
+      files.push(shown);
+    }
+    if (withContext === true && shown === undefined) {
+      throw new Error(
+        `${where} has no "context" or "context_file", and its check shows the judge context: every item needs the context it is judged with`,
+      );
+    }
+    if (withContext === false && shown !== undefined) {
+      throw new Error(
+        `${where} has a context, and its check shows the judge none: no item may have one`,
+      );
+    }
     if (typeof output !== "string" || (answer !== "yes" && answer !== "no")) {
       throw new Error(`${file} line ${index + 1} needs "output" text and "answer" "yes" or "no"`);
     }
@@ -201,9 +328,11 @@ export function readKnown(file: string, withParts?: boolean): { items: KnownItem
       answer,
       key: typeof key === "string" ? key : null,
       ...(part === undefined ? {} : { part: canonicalJson(part as Json) }),
+      ...(shown === undefined ? {} : { context: shown }),
     });
   });
-  return { items, hash: hashText(text) };
+  // A file without context files keeps the hash of its text alone.
+  return { items, hash: files.length === 0 ? hashText(text) : hashJson({ text, files }) };
 }
 
 /** The reason of a judge whose items can be read but that has not been checked on them. */
@@ -234,7 +363,7 @@ export function judgeStatus(check: JudgeCheck, store: Store | null): JudgeStatus
   }
   let hash: Hash;
   try {
-    hash = readKnown(check.test.known, check.parts !== null).hash;
+    hash = readKnown(check.test.known, check.parts !== null, check.test.context).hash;
   } catch (error) {
     return { state: "not checked", reason: (error as Error).message };
   }
@@ -280,7 +409,7 @@ export async function calibrate(
   }
   let known: { items: KnownItem[]; hash: Hash };
   try {
-    known = readKnown(check.test.known, check.parts !== null);
+    known = readKnown(check.test.known, check.parts !== null, check.test.context);
   } catch (error) {
     return { kind: "no items", reason: (error as Error).message };
   }

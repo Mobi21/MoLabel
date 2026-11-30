@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, win32 } from "node:path";
-import { JUDGE_CODE_VERSION, PART_NOTE, PROMPT_TEMPLATE } from "./judge-prompt.ts";
+import { dirname, isAbsolute, join, win32 } from "node:path";
+import {
+  CONTEXT_NOTE,
+  JUDGE_CODE_VERSION,
+  PART_NOTE,
+  PROMPT_TEMPLATE,
+  QUOTE_PROMPT,
+} from "./judge-prompt.ts";
 import {
   type CaseRecord,
   type CheckRecord,
@@ -116,6 +122,8 @@ const JUDGE_KEYS = new Set([
   "known_min",
   "agrees_with",
   "parts",
+  "context",
+  "quote",
 ]);
 const PERSON_KEYS = new Set(["by", "stage", "key", "question", "answer", "min", "max", "variants"]);
 const DEFAULT_PASS: PassRule = { share: 0.9, minPerAnswer: 5 };
@@ -137,6 +145,7 @@ const CASE_FIELDS = new Set([
   "heldOut",
   "stages",
   "parts",
+  "context",
 ]);
 
 export interface Variant {
@@ -160,7 +169,18 @@ export interface Case {
    * so editing them reruns no trial. Each part verdict depends on its part's data instead.
    */
   readonly parts: ReadonlyMap<string, readonly Part[]>;
+  /**
+   * The source material a judged check with `context = true` is shown, by stage: one file for
+   * every stage the case has, or a file per stage. Grading-side like the key: never given to
+   * the run command and not part of the case's key. Null when the case names none.
+   */
+  readonly context: ReadonlyMap<string, ContextText> | null;
 }
+
+/** A context file as read: its text and content hash, or why it could not be read. */
+export type ContextText =
+  | { readonly text: string; readonly hash: Hash; readonly file: string }
+  | { readonly error: string; readonly file: string };
 
 /** One part of a case: its id, unique in its list, and the whole object as its data. */
 export interface Part {
@@ -213,6 +233,10 @@ export interface JudgeTest {
    * says how often it does. It does not change the judge's answers, so it is not in its identity.
    */
   readonly agreesWith: string | null;
+  /** Whether the judge is shown the case's context for the stage. */
+  readonly context: boolean;
+  /** Whether a "yes" must quote the output, and the quote must be found in it. */
+  readonly quote: boolean;
 }
 
 /** Compares with the key, or with a fixed value: never both, never neither. */
@@ -335,7 +359,27 @@ export function parseCases(
   file: string,
   heldOutIds: ReadonlySet<string>,
   declared: readonly string[],
+  folder: string = dirname(file),
 ): Case[] {
+  // Each context file is read once, however many cases or stages name it.
+  const read = new Map<string, ContextText>();
+  const readContext = (path: string): ContextText => {
+    const full = isAbsolute(path) ? path : join(folder, path);
+    let found = read.get(full);
+    if (found === undefined) {
+      try {
+        const text = readFileSync(full, "utf8");
+        found = { text, hash: hashText(text), file: path };
+      } catch (error) {
+        found = {
+          error: `cannot read the context file ${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`,
+          file: path,
+        };
+      }
+      read.set(full, found);
+    }
+    return found;
+  };
   const cases: Case[] = [];
   const idLines = new Map<string, number>();
   const familyGroups = new Map<string, { group: string; line: number }>();
@@ -468,7 +512,31 @@ export function parseCases(
       key: expected === null ? null : hashText(expected),
       ...(own === null ? {} : { stages: own }),
     };
-    cases.push({ record, key: keyOf(record), input, expected, stages: own ?? declared, parts });
+    const has = own ?? declared;
+    let context: Map<string, ContextText> | null = null;
+    if (fields.context !== undefined) {
+      const value = fields.context;
+      context = new Map();
+      if (typeof value === "string" && value !== "") {
+        const source = readContext(value);
+        for (const stage of has) {
+          context.set(stage, source);
+        }
+      } else if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+        for (const [stage, path] of Object.entries(value as Record<string, unknown>)) {
+          if (!has.includes(stage)) {
+            fail(`context names stage ${stage}, which this case does not have`);
+          }
+          if (typeof path !== "string" || path === "") {
+            fail(`context.${stage} must be the path of a file`);
+          }
+          context.set(stage, readContext(path as string));
+        }
+      } else {
+        fail("context must be the path of a file, or an object from a stage to the path of a file");
+      }
+    }
+    cases.push({ record, key: keyOf(record), input, expected, stages: has, parts, context });
   }
   return cases;
 }
@@ -635,7 +703,13 @@ export function loadConfig(project: string): Config {
   } catch {
     fail("cases", `cannot read the cases file ${casesFile}`);
   }
-  const cases = parseCases(casesText, casesFile, heldOutIds, stages);
+  const cases = parseCases(
+    casesText,
+    casesFile,
+    heldOutIds,
+    stages,
+    dirname(join(project, casesFile)),
+  );
   if (cases.length === 0) {
     fail("cases", `${casesFile} holds no cases`);
   }
@@ -1104,7 +1178,16 @@ function parseJudgeCheck(
       "agrees_with compares whole outputs, so it cannot be set on a check with parts",
     );
   }
+  for (const flag of ["context", "quote"] as const) {
+    if (table[flag] !== undefined && typeof table[flag] !== "boolean") {
+      fail(at(flag), `${path}.${flag} must be true or false`);
+    }
+  }
+  const withContext = table.context === true;
+  const withQuote = table.quote === true;
   const test: JudgeTest = {
+    context: withContext,
+    quote: withQuote,
     agreesWith: typeof agreesWith === "string" ? agreesWith : null,
     type: "judge",
     key: table.key === true,
@@ -1129,6 +1212,9 @@ function parseJudgeCheck(
       command: route.command === null ? null : [...route.command],
       script: route.script,
     },
+    // Set only when on, so a judge without them keeps its identity.
+    ...(withContext ? { context: true } : {}),
+    ...(withQuote ? { quote: true } : {}),
   } as Json;
   const record: CheckRecord = {
     v: RECORD_VERSION,
@@ -1136,27 +1222,33 @@ function parseJudgeCheck(
     name,
     by: "judge",
     answer: "pass_fail",
-    ask: canonicalJson(
-      (parts === null
-        ? { stage: written, key: test.key, question }
-        : { stage: written, key: test.key, question, parts }) as Json,
-    ),
+    ask: canonicalJson({
+      stage: written,
+      key: test.key,
+      question,
+      ...(parts === null ? {} : { parts }),
+      ...(withContext ? { context: true } : {}),
+      ...(withQuote ? { quote: true } : {}),
+    } as Json),
     scale: null,
   };
   // A judge of parts is shown each part in its own block, so the text that frames it is part of
   // its identity; a judge of whole outputs keeps exactly its identity without it.
+  // The same holds for the text that introduces a context block and asks for a quote.
   const grader: GraderRecord = {
     v: RECORD_VERSION,
     kind: "grader",
     by: "judge",
     identity:
-      parts === null
+      parts === null && !withContext && !withQuote
         ? { judgeCode: JUDGE_CODE_VERSION, prompt: hashText(PROMPT_TEMPLATE), judge }
         : {
             judgeCode: JUDGE_CODE_VERSION,
             prompt: hashText(PROMPT_TEMPLATE),
-            partPrompt: hashText(PART_NOTE),
-            judge: { ...(judge as Record<string, Json>), parts },
+            ...(parts === null ? {} : { partPrompt: hashText(PART_NOTE) }),
+            ...(withContext ? { contextPrompt: hashText(CONTEXT_NOTE) } : {}),
+            ...(withQuote ? { quotePrompt: hashText(QUOTE_PROMPT) } : {}),
+            judge: parts === null ? judge : { ...(judge as Record<string, Json>), parts },
           },
   };
   return {
