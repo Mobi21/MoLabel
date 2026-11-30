@@ -139,8 +139,16 @@ writeFileSync(process.env.MOLABEL_ANSWER_FILE, JSON.stringify(answers));
   writeFileSync(
     join(directory, "known.jsonl"),
     [
-      ...Array.from({ length: 5 }, (_, i) => ({ output: `KNOWN-YES ${i}`, answer: "yes" })),
-      ...Array.from({ length: 5 }, (_, i) => ({ output: `KNOWN-NO ${i}`, answer: "no" })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        output: `KNOWN-YES ${i}`,
+        answer: "yes",
+        part: { id: "k", text: "a point" },
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        output: `KNOWN-NO ${i}`,
+        answer: "no",
+        part: { id: "k", text: "a point" },
+      })),
     ]
       .map((item) => JSON.stringify(item))
       .join("\n"),
