@@ -16,7 +16,7 @@ const PINNED: Record<string, string> = {
   claim: "7555121a7fde77a8fa5880de5cb0f999076cdb8a90f9e08d3dfd7922dc7fc38c",
   plan: "8dbb49048b874d0843ae67b1334d231fa96feda275b9f3f4d7da6ef30ac4789b",
   run: "ad07c75d25ac9ab4f7abea0345a1c00dc6d3fb7c2e448fab58952ed7d67c7f1a",
-  decision: "99dd4669be2512fa736fe3eb6f485e496256a9b93409abbf9f847c06607a1b6e",
+  decision: "e4854ebc6a5cabeba627f559e4f443503e180ebd55a3b460ed75429721cc181a",
   discard: "3acd33774d0adef9fa605b3f37382f8d34ae0cbafa4bb3738bcb826304c32496",
   calibration: "94571a9402a1904e4d0c8b98ccaf4555b2c47c66ab5ec42c9c676a3a831eea75",
   usage: "1e6a623dbb8e3a2f14b1111262acd9a778deebc5fd0f2ee5e8b33435ceb88f90",
@@ -159,7 +159,7 @@ test("a measurement's stage is part of its key, and one without a stage keeps it
   assert.equal(keyOf({ ...usage, value: 7 }), keyOf(usage));
 });
 
-test("a decision's key is its plan and comparison, not its evidence", () => {
+test("a decision's key is its plan, comparison and what it read, not its evidence", () => {
   const decision = SAMPLES.find((sample) => sample.kind === "decision");
   assert.ok(decision?.kind === "decision");
   assert.equal(
@@ -168,6 +168,7 @@ test("a decision's key is its plan and comparison, not its evidence", () => {
   );
   assert.notEqual(keyOf({ ...decision, right: "8".repeat(64) }), keyOf(decision));
   assert.notEqual(keyOf({ ...decision, plan: "9".repeat(64) }), keyOf(decision));
+  assert.notEqual(keyOf({ ...decision, read: "9".repeat(64) }), keyOf(decision));
 });
 
 test("a look by a changed grader is a different decision record", () => {

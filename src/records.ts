@@ -211,12 +211,6 @@ export interface PlanRecord {
   /** Keys of the variant records, in config order. */
   readonly variants: readonly Hash[];
   readonly slots: readonly PlanSlot[];
-  /**
-   * A hash of every planned case's part lists, when any case has parts. Parts are not in the
-   * case key, so without this an edit to a part would leave the plan, and its stored looks,
-   * as they were. Absent when no case has parts, and then left out of the key.
-   */
-  readonly parts?: Hash;
 }
 
 /**
@@ -234,9 +228,9 @@ export interface RunRecord {
 
 /**
  * One look: the evidence a finished plan gave one comparison, which is a check and an ordered
- * pair of variants. A finished plan's trials and verdicts can no longer change, so it has one
- * look per comparison however many claims read it, and the first report that reaches it
- * stores it. It holds no claim's outcome: each claim decides from `evidence` with its own
+ * pair of variants, from what the report read. Every claim on the comparison reads the same
+ * look, and the first report that reaches it stores it; it is reused only while the report
+ * would read exactly the same again. It holds no claim's outcome: each claim decides from `evidence` with its own
  * `improve_by` and `regress_by`. Later reports count these records to say how many final
  * results a comparison has had.
  */
@@ -266,11 +260,12 @@ export interface DecisionRecord {
    */
   readonly evidence: Evidence;
   /**
-   * For a check a person answers: a hash of the evidence, since a person may change an answer
-   * after a look is stored, and the look must then be a new one. Absent for every other check,
-   * whose verdicts never change under one grader, and then left out of the key.
+   * A hash of what the evidence was gathered from: every paired slot's values and the number
+   * of slots expected. A look is reused only when the report would decide from exactly this
+   * again; anything that changes what was read, such as a discarded and rerun trial, an
+   * edited part or a corrected answer, makes a new look.
    */
-  readonly answers?: Hash;
+  readonly read: Hash;
 }
 
 /**
@@ -471,21 +466,21 @@ function identityOf(record: AnyRecord): Json {
         variants: record.variants,
         slots: record.slots,
       };
-      return record.parts === undefined ? plan : { ...plan, parts: record.parts };
+      return plan;
     }
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
     case "decision": {
-      // The evidence is left out: a finished plan gives one look per comparison.
-      const look = {
+      // The evidence is left out: it follows from what was read.
+      return {
         plan: record.plan,
         check: record.check,
         grader: record.grader,
         left: record.left,
         right: record.right,
+        evaluation: record.evaluation,
+        read: record.read,
       };
-      const evaluated = { ...look, evaluation: record.evaluation };
-      return record.answers === undefined ? evaluated : { ...evaluated, answers: record.answers };
     }
     case "discard":
       return { trial: record.trial };

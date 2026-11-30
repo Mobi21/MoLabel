@@ -2,8 +2,6 @@ import type { Case, Config, Variant } from "./config.ts";
 import {
   evaluationHash,
   type Hash,
-  hashJson,
-  type Json,
   keyOf,
   type PlanRecord,
   type PlanSlot,
@@ -139,30 +137,12 @@ export function makePlan(
     }
   }
 
-  // Parts are not in a case's key, so their lists are named here: editing any part of any
-  // planned case makes a new plan, and so new looks.
-  const withParts = cases.filter((entry) => entry.parts.size > 0);
   const record: PlanRecord = {
     v: RECORD_VERSION,
     kind: "plan",
     evaluation: config.evaluation,
     variants: config.variants.map((variant) => variant.key),
     slots,
-    ...(withParts.length === 0
-      ? {}
-      : {
-          parts: hashJson(
-            withParts.map(
-              (entry) =>
-                [
-                  entry.key,
-                  [...entry.parts]
-                    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-                    .map(([name, list]) => [name, list.map((part) => part.data)]),
-                ] as Json,
-            ),
-          ),
-        }),
   };
   const total = cases.length * config.trials * config.variants.length;
   return {

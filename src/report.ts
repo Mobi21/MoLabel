@@ -756,25 +756,21 @@ export function makeReport(
       return { state: "refused", difference };
     }
     // Every look at this check and ordered pair of variants counts, whatever grader or plan
-    // it was made under. The evidence is read only from the look made under this plan and
-    // this grader.
+    // it was made under.
     const comparison = (record: DecisionRecord): boolean =>
       record.check === check.key && record.left === left.key && record.right === right.key;
-    // A person may change an answer after a look is stored, so a person check's look also
-    // names the evidence it was decided from, and is reused only for that same evidence.
-    const current = gatherEvidence(expected, slots);
-    const answers = isPerson(check) ? hashJson(current as unknown as Json) : undefined;
+    // A look is reused only when it was decided from exactly what this report read: a rerun
+    // trial, an edited part or a corrected answer changes `read` and so makes a new look.
+    const read = hashJson({ expected, slots } as unknown as Json);
     const thisLook = (record: DecisionRecord): boolean =>
       record.plan === saved.key &&
       record.grader === check.graderKey &&
       record.evaluation === plan.evaluation &&
-      record.answers === answers &&
+      record.read === read &&
       comparison(record);
-    // A finished plan's look is decided from its stored evidence when there is some, so every
-    // claim on this comparison reads one look, whatever order the claims come in.
     const look = finished ? stored.find(thisLook) : undefined;
     const pending = finished ? toRecord.find(thisLook) : undefined;
-    const evidence = look?.evidence ?? pending?.evidence ?? current;
+    const evidence = gatherEvidence(expected, slots);
     if (finished && look === undefined && pending === undefined) {
       toRecord.push({
         v: RECORD_VERSION,
@@ -786,7 +782,7 @@ export function makeReport(
         right: right.key,
         evaluation: plan.evaluation,
         evidence,
-        ...(answers === undefined ? {} : { answers }),
+        read,
       });
     }
     const decision: Decision = decideFrom(evidence, {

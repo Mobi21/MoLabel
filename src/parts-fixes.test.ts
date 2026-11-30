@@ -90,13 +90,51 @@ test("a stored look is not reused once the parts it was decided from change", as
     assert.equal(before.recorded, true);
     // Rename the part: now right says yes to the one point graded on every case.
     writeFileSync(join(directory, "cases.jsonl"), cases(["q1"]));
-    // A new plan, so a new look; it reruns no trial.
+    // What the look would be decided from changed, so it is a new look; no trial reruns.
     const plan = await runCli(["run", "--go", "--json"], { cwd: directory });
     assert.equal(JSON.parse(plan.stdout).ran.ran, 0);
     await runCli(["grade"], { cwd: directory });
     const after = await claim(directory);
     assert.equal(after.result, "worse");
     assert.ok(after.interval.estimate < 0);
+  });
+});
+
+test("a stored look is not reused once its trials are discarded and rerun with other outputs", async () => {
+  await withProject(project(["p1"]), async (directory) => {
+    for (const step of [["run", "--go"], ["grade"]]) {
+      await runCli(step, { cwd: directory });
+    }
+    const before = await claim(directory);
+    assert.equal(before.result, "better");
+    assert.equal(before.recorded, true);
+    // Set every trial aside, and rerun them with each variant writing the other's answers.
+    const store = new Store(join(directory, ".molabel"));
+    const trials = store.all().filter((stored) => stored.record.kind === "trial");
+    store.commit({
+      contents: [],
+      records: trials.map((stored) => ({
+        v: 1,
+        kind: "discard" as const,
+        trial: stored.key,
+        reason: "test",
+      })),
+    });
+    store.close();
+    assert.equal(trials.length, 16);
+    writeFileSync(
+      join(directory, "agent.mjs"),
+      AGENT.replace(
+        "JSON.parse(process.env.MOLABEL_SETTINGS).side",
+        'JSON.parse(process.env.MOLABEL_SETTINGS).side === "left" ? "right" : "left"',
+      ),
+    );
+    const rerun = await runCli(["run", "--go", "--json"], { cwd: directory });
+    assert.equal(JSON.parse(rerun.stdout).ran.ran, trials.length);
+    await runCli(["grade"], { cwd: directory });
+    const after = await claim(directory);
+    assert.equal(after.result, "worse");
+    assert.equal(after.finals, 2, "the rerun evidence is a second look");
   });
 });
 
