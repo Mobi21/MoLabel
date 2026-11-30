@@ -65,7 +65,6 @@ import {
   type Repo,
   resolveRef,
   SubmoduleError,
-  savedCalibrationTree,
   workingTreeHash,
 } from "./variants.ts";
 import {
@@ -319,23 +318,10 @@ function loadProject(project: string, config: Config, requireVariants = true): P
 }
 
 function projectTree(project: string, repo: Repo, config: Config, commit?: string): Hash {
-  const known = knownAnswerFiles(config);
-  const grading = gradingFiles(config, known);
-  const tree =
-    commit === undefined
-      ? workingTreeHash(project, repo, config.inputs, grading)
-      : commitTreeHash(project, repo, commit, config.inputs, grading);
-  if (!known.length) return tree;
-  return withStoredRecords(project, (store) =>
-    savedCalibrationTree(
-      project,
-      repo,
-      config.inputs,
-      known,
-      tree,
-      store?.list("variant").map((v) => v.record.tree) ?? [],
-    ),
-  );
+  const grading = gradingFiles(config, knownAnswerFiles(config));
+  return commit === undefined
+    ? workingTreeHash(project, repo, config.inputs, grading)
+    : commitTreeHash(project, repo, commit, config.inputs, grading);
 }
 
 /**

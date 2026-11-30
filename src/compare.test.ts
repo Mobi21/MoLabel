@@ -239,43 +239,60 @@ test("compare decides primary claims when the second judge hits its limit", asyn
   });
 });
 
-test("assigning a tracked calibration file to a judge preserves the saved plan", async () => {
+test("a judge's known-answer file and its context files are grading files", async () => {
   await withCommitted(async (_box, project) => {
-    const primary = `${CONFIG}\n[variants.other]\ncarry=false\n[claims.claim]\ntext="ok"\nmeasure="ok"\nleft="careful"\nright="other"\n[routes.fake]\ntype="fake"\nscript="fake.json"\n[checks.first]\nby="judge"\nstage="answer"\nquestion="first?"\nroute="fake"\ncontext=true\nknown="primary.jsonl"`;
-    writeFileSync(join(project, "molabel.toml"), primary);
-    const knownWith = (field: { context: string } | { context_file: string }) =>
-      KNOWN_TEXT.split("\n")
-        .map((row) => JSON.stringify({ ...JSON.parse(row), ...field }))
-        .join("\n");
-    writeFileSync(join(project, "primary.jsonl"), knownWith({ context: "primary reference" }));
-    writeFileSync(join(project, "fake.json"), JSON.stringify(markerScript()));
+    const known = KNOWN_TEXT.split("\n")
+      .map((row) => JSON.stringify({ ...JSON.parse(row), context_file: "material.txt" }))
+      .join("\n");
     writeFileSync(join(project, "material.txt"), "reference");
-    const known = knownWith({ context_file: "material.txt" });
     writeFileSync(join(project, "extra.data"), known);
+    writeFileSync(join(project, "fake.json"), JSON.stringify(markerScript()));
+    const paired = `${CONFIG}
+[routes.fake]
+type="fake"
+script="fake.json"
+[checks.first]
+by="judge"
+stage="answer"
+question="first?"
+route="fake"
+context=true
+known="extra.data"
+agrees_with="second"
+[checks.second]
+by="judge"
+stage="answer"
+route="fake"
+question="second?"
+context=true
+known="extra.data"`;
+    writeFileSync(join(project, "molabel.toml"), paired);
     git(project, "add", "-A");
     git(project, "commit", "-qm", "fixtures");
-    const cli = (...args: string[]) => runCli(args, { cwd: project });
-    const earlier = JSON.parse((await cli("run", "--go", "--json")).stdout);
-    writeFileSync(join(project, "material.txt"), "reference in the most recently saved run");
-    const stored = JSON.parse((await cli("run", "--go", "--json")).stdout);
-    assert.notEqual(stored.tree, earlier.tree);
-    await cli("grade");
-    assert.equal((await cli("gate", "--strict")).exitCode, 0);
-    const paired = `${primary}\nagrees_with="second"\n[checks.second]\nby="judge"\nstage="answer"\nroute="fake"\nquestion="second?"\ncontext=true\nknown="extra.data"`;
-    writeFileSync(join(project, "molabel.toml"), paired);
-    const current = async () => JSON.parse((await cli("run", "--json")).stdout);
-    assert.equal((await current()).tree, stored.tree);
-    assert.equal((await current()).plan, stored.plan);
-    assert.equal((await cli("gate", "--strict")).exitCode, 0);
+    const current = async () =>
+      JSON.parse((await runCli(["run", "--json"], { cwd: project })).stdout);
+    const before = await current();
     writeFileSync(join(project, "material.txt"), "updated reference");
-    writeFileSync(join(project, "extra.data"), `${known}\n${known}`);
-    assert.equal((await current()).tree, stored.tree);
+    writeFileSync(
+      join(project, "extra.data"),
+      `${known}
+${known}`,
+    );
+    assert.equal((await current()).tree, before.tree);
     for (const input of ["material.txt", "extra.data"]) {
-      writeFileSync(join(project, "molabel.toml"), `inputs=["${input}"]\n${paired}`);
-      assert.notEqual((await current()).tree, stored.tree);
+      writeFileSync(
+        join(project, "molabel.toml"),
+        `inputs=["${input}"]
+${paired}`,
+      );
+      assert.notEqual((await current()).tree, before.tree);
     }
     writeFileSync(join(project, "molabel.toml"), paired);
-    writeFileSync(join(project, "agent.mjs"), `${AGENT}\n// changed implementation`);
-    assert.notEqual((await current()).tree, stored.tree);
+    writeFileSync(
+      join(project, "agent.mjs"),
+      `${AGENT}
+// changed implementation`,
+    );
+    assert.notEqual((await current()).tree, before.tree);
   });
 });
