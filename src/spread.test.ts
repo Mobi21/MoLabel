@@ -41,3 +41,11 @@ test("no call spreads a collection that grows with the user's data", () => {
   }
   assert.deepEqual(found, []);
 });
+
+test("no source file holds a raw NUL byte, which makes git treat it as binary", () => {
+  const src = fileURLToPath(new URL(".", import.meta.url));
+  const withNul = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".ts"))
+    .filter((file) => readFileSync(join(src, file)).includes(0));
+  assert.deepEqual(withNul, []);
+});
