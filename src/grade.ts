@@ -2,11 +2,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  atStage,
   type Case,
   type Check,
   type CommandTest,
   type Config,
   checkApplies,
+  checkStages,
   OWN_MEASUREMENT,
   type Part,
   PROJECT_PLACEHOLDER,
@@ -80,7 +82,16 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
     kind: "verdict",
     check: check.key,
     outputs: output === null ? [] : [output],
-    context: output === null ? trial.key : check.test.key ? testCase.record.key : null,
+    // A trial that did not write the stage gets a verdict of its own. On a check on several
+    // stages the stage is named too, so each missing stage has its own verdict.
+    context:
+      output === null
+        ? check.perStage
+          ? hashJson({ trial: trial.key, stage: check.stage })
+          : trial.key
+        : check.test.key
+          ? testCase.record.key
+          : null,
     grader: graderOf(check, trial.record),
     note: null,
   };
@@ -93,9 +104,15 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
  * part for a check on parts. A part verdict names its part's id, and its context holds the
  * part's data with the whole-output context, so editing one part asks for that part again and
  * nothing else. A check that does not apply to the case, such as one whose case has no parts
- * in its list, asks for none: the report reads it as "does not apply" from the case.
+ * in its list, asks for none: the report reads it as "does not apply" from the case. A check on
+ * several stages asks, on each stage the case has, what a check on that stage alone asks.
  */
 export function wantedVerdicts(check: Check, trial: Stored<"trial">, testCase: Case): Wanted[] {
+  if (check.stages !== undefined) {
+    return checkStages(check, testCase).flatMap((stage) =>
+      wantedVerdicts(atStage(check, stage), trial, testCase),
+    );
+  }
   const whole = wantedVerdict(check, trial, testCase);
   if (check.parts === null) {
     return [whole];
@@ -729,8 +746,10 @@ export async function grade(
           }
         }
       }
-      if (missingParts.length > 0) {
-        partRuns.push(missingParts);
+      // A check command answers the parts of one output in one run, so each stage of a check
+      // on several stages is a run of its own.
+      for (const stage of new Set(missingParts.map((entry) => entry.check.stage))) {
+        partRuns.push(missingParts.filter((entry) => entry.check.stage === stage));
       }
     }
     let measurements: MeasurementRecord[] = [];

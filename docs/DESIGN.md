@@ -174,6 +174,17 @@ The group-size rules and the missing share compare whole numbers, such as N^2 ag
 
 The shared near-binary rows are high because many runs draw 0 in every group, which gives a zero-width interval at 0. With sizes 20,1,1,1,1,1,1,1 there are 27^2 / 407 = 1.8 effective groups, and all 1,500 runs give "too few cases", as the test checks.
 
+## Checks on several stages
+
+A check's `stage` is one declared stage, `"*"` for every declared stage, or a list of declared stages in declared order; a stage that is not declared, a repeat, the wrong order or an empty list is refused with its line. A check on several stages has `stage` "*" and its stages in `stages`.
+
+- **Slots.** The plan gives such a check one slot per (case, repeat, stage) for each of its stages the case has; a case that has none of them has no slot of it. A slot names its stage, as every slot does, so the slot identity is (case key, repeat, stage, check key), the same shape as for a check on one stage.
+- **Grading.** Each slot is graded through `atStage`, a view of the check on that one stage: code, judge, parts, scores and `na` work as they do for a check on one stage. A check command on parts runs once per output, so once per stage.
+- **Keys.** The check and grader records hold the stage as written, `"*"` or the list, so such a check never shares a key with a check on one stage, and a check on one stage keeps exactly the keys it has always had. A verdict names the stage's output, so each stage's verdict has its own key; on a stage the trial did not write, its context is a hash of the trial key and the stage name, where a check on one stage uses the trial key alone.
+- **The decision** reads each slot as the view on its stage, and averages a case's stages before its repeats and cases, by the rule under "The decision". With a lab's requests as stages, lines average into requests, requests into a case-trial, then into the family, which is the lab's own order.
+- **Not supported.** A person or pick check reads one stage, and refuses a list or "*" with its line. `agrees_with` needs a person check on the same stage, so a judge on several stages cannot name one.
+- **Import.** A row names one of the check's stages; a row on a stage the check does not read is refused, and a case needs rows only on the stages it has.
+
 ## Checks on parts
 
 A case may carry `parts`: an object from a list name to a list of parts, each part an object with an `id` unique in its list and any other fields as its data, such as one expected point of an answer. A check with `parts = "<list name>"` gives one verdict per part of that list for each output, instead of one for the whole output. Command checks and judged checks take `parts`. An `equals`, `contains` or `json` check reads a whole output, a person or pick check shows one, and `agrees_with` compares whole outputs, so each of these refuses `parts` with the line.

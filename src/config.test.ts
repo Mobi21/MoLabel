@@ -187,7 +187,7 @@ test("a bad check is refused at its line", () => {
     refusal({ "molabel.toml": (CONFIG + CHECKS).replace(from, to), ...cases }).message;
   assert.equal(
     refused('stage = "answer"', 'stage = "notes"'),
-    "molabel.toml:12: checks.correct.stage must name a declared stage",
+    'molabel.toml:12: checks.correct.stage must name a declared stage, "*" or a list of declared stages',
   );
   assert.equal(
     refused('type = "equals"', 'type = "regex"'),

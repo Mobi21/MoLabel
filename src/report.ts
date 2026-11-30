@@ -1,4 +1,5 @@
 import {
+  atStage,
   type Case,
   type Check,
   type Config,
@@ -217,6 +218,8 @@ export interface Report {
   readonly checks: readonly {
     readonly name: string;
     readonly stage: string;
+    /** For a check on several stages, which `stage` gives as "*": the stages it reads. */
+    readonly stages?: readonly string[];
     /** How a judged check's judge was checked, or null for a code check. */
     readonly judge: {
       readonly passed: boolean;
@@ -391,7 +394,9 @@ export function makeReport(
   const cases = new Map(plan.cases.map((entry) => [entry.key, entry]));
 
   /** A slot's finished trial on a variant, and its verdict when it has been graded. */
-  function lookup(variant: Variant, slot: PlanSlot, check: Check): Found | null {
+  function lookup(variant: Variant, slot: PlanSlot, declared: Check): Found | null {
+    // A check on several stages is read on the slot's stage as a check on that stage alone.
+    const check = declared.stages === undefined ? declared : atStage(declared, slot.stage);
     const testCase = cases.get(slot.case);
     if (testCase === undefined) {
       return null;
@@ -525,6 +530,7 @@ export function makeReport(
   const checks = config.checks.map((check) => ({
     name: check.name,
     stage: check.stage,
+    ...(check.stages === undefined ? {} : { stages: check.stages }),
     judge: judgeOf.get(check.name) ?? null,
     ...(check.parts === null ? {} : { parts: check.parts }),
     person: isPerson(check)
@@ -554,7 +560,9 @@ export function makeReport(
           }
           slots += testCase.parts.get(check.parts)?.length ?? 0;
           if (found?.parts !== undefined) {
-            values.push(...found.parts.values());
+            for (const value of found.parts.values()) {
+              values.push(value);
+            }
           }
           if (found?.missing !== undefined && counted) {
             ungraded += 1;
@@ -1079,11 +1087,15 @@ export function reportText(
   let ungraded = 0;
   let ungradedParts = 0;
   for (const check of report.checks) {
+    const on =
+      check.stages === undefined
+        ? `on stage ${check.stage}`
+        : `on stages ${check.stages.join(", ")}`;
     lines.push(
       "",
       check.parts === undefined
-        ? `Check ${check.name}, on stage ${check.stage}`
-        : `Check ${check.name}, on stage ${check.stage}, by part of ${check.parts}: every count in its rows is of parts, not slots`,
+        ? `Check ${check.name}, ${on}`
+        : `Check ${check.name}, ${on}, by part of ${check.parts}: every count in its rows is of parts, not slots`,
     );
     if (check.judge !== null) {
       lines.push(`  By a judge: ${check.judge.status}.`);

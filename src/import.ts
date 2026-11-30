@@ -1,4 +1,11 @@
-import { type Case, type Check, type Config, checkApplies, type Variant } from "./config.ts";
+import {
+  atStage,
+  type Case,
+  type Check,
+  type Config,
+  checkApplies,
+  type Variant,
+} from "./config.ts";
 import { importedGrader, type Wanted, wantedVerdicts } from "./grade.ts";
 import { isPerson } from "./person.ts";
 import { discardedTrials, makePlan, trialSlot } from "./plan.ts";
@@ -118,7 +125,7 @@ export function importVerdicts(
   const before = new Map(store.list("verdict").map((entry) => [entry.key, entry.record]));
   const wantedCache = new Map<string, Wanted[]>();
   const wantedOf = (check: Check, slot: Slot): Wanted[] => {
-    const at = `${slot.trialKey} ${check.key}`;
+    const at = `${slot.trialKey} ${check.key} ${check.stage}`;
     let found = wantedCache.get(at);
     if (found === undefined) {
       found = wantedVerdicts(check, { key: slot.trialKey, seq: 0, record: slot.trial }, slot.case);
@@ -176,15 +183,19 @@ export function importVerdicts(
       fail(line, `names stage ${stage}, which case ${caseId} does not have`);
     }
     const checkName = text("check");
-    const check =
+    const declared =
       checks.get(checkName) ??
       fail(line, `names check ${checkName}, which molabel.toml does not have`);
-    if (check.stage !== stage) {
+    if (
+      declared.stages === undefined ? declared.stage !== stage : !declared.stages.includes(stage)
+    ) {
       fail(
         line,
-        `names check ${checkName} on stage ${stage}, but the check reads stage ${check.stage}`,
+        `names check ${checkName} on stage ${stage}, but the check reads ${declared.stages === undefined ? `stage ${declared.stage}` : `stages ${declared.stages.join(", ")}`}`,
       );
     }
+    // A row of a check on several stages is a verdict of the check on its own stage.
+    const check = declared.stages === undefined ? declared : atStage(declared, stage);
     if (isPerson(check)) {
       fail(
         line,
@@ -347,7 +358,9 @@ export function importVerdicts(
   contents.push(...texts);
   const newTrials = [...slots.values()].filter((slot) => !store.has("trial", slot.trialKey)).length;
   const newVerdicts = [...verdicts.keys()].filter((key) => !before.has(key)).length;
-  records.push(...[...verdicts.values()].map((entry) => entry.record));
+  for (const entry of verdicts.values()) {
+    records.push(entry.record);
+  }
   store.commit({ contents, records });
   return {
     rows,
