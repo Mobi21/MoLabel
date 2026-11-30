@@ -91,8 +91,17 @@ export function findRepo(project: string): Repo | null {
  * untouched; git writes the blobs it hashes to its object store, as `git stash create` does.
  * A clean checkout with no untracked files or inputs gives the tree of HEAD. Throws
  * `SubmoduleError` when the tree would hold an initialized submodule or nested repository.
+ *
+ * The files in `grading`, molabel.toml and the cases file, are left out: what in them can change
+ * a trial is already in the case keys, the variant settings and the evaluation hash, and the
+ * rest only grades, so an edit to a key, a part, a check or a claim reruns no trial.
  */
-export function workingTreeHash(project: string, repo: Repo, inputs: readonly string[]): Hash {
+export function workingTreeHash(
+  project: string,
+  repo: Repo,
+  inputs: readonly string[],
+  grading: readonly string[] = [],
+): Hash {
   const folder = mkdtempSync(join(tmpdir(), "molabel-index-"));
   try {
     const index = join(folder, "index");
@@ -108,7 +117,17 @@ export function workingTreeHash(project: string, repo: Repo, inputs: readonly st
       git(["--literal-pathspecs", "add", "--force", "--", ...present], project, env);
     }
     git(
-      ["--literal-pathspecs", "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", STORE_FOLDER],
+      [
+        "--literal-pathspecs",
+        "rm",
+        "-r",
+        "--cached",
+        "-q",
+        "--ignore-unmatch",
+        "--",
+        STORE_FOLDER,
+        ...grading,
+      ],
       project,
       env,
     );
@@ -119,6 +138,33 @@ export function workingTreeHash(project: string, repo: Repo, inputs: readonly st
       .filter((path) => existsSync(join(repo.root, path, ".git")));
     if (submodules.length > 0) {
       throw new SubmoduleError(submodules);
+    }
+    return git(["write-tree"], project, env).trim();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A commit's tree without the files in `grading`, paths relative to `project`, so it can be
+ * compared with `workingTreeHash`, which leaves them out too. With none, the commit's tree.
+ */
+export function commitTreeHash(
+  project: string,
+  repo: Repo,
+  commit: string,
+  grading: readonly string[],
+): Hash {
+  const folder = mkdtempSync(join(tmpdir(), "molabel-index-"));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(folder, "index") };
+    git(["read-tree", commit], repo.root, env);
+    if (grading.length > 0) {
+      git(
+        ["--literal-pathspecs", "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ...grading],
+        project,
+        env,
+      );
     }
     return git(["write-tree"], project, env).trim();
   } finally {

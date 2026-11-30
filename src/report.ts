@@ -23,6 +23,8 @@ import {
   type EvaluationSettings,
   evaluationHash,
   type Hash,
+  hashJson,
+  type Json,
   type PlanSlot,
   RECORD_VERSION,
   RUNNER_PROTOCOL,
@@ -54,8 +56,15 @@ export interface Rates {
   readonly no: number;
   readonly unknown: number;
   /**
+   * For a check on parts: slots of this variant the check does not apply to, because the case
+   * lacks the stage or the list. They have no parts, so they are counted apart from the parts
+   * the row counts. Present only when there are some.
+   */
+  readonly slotsLeftOut?: number;
+  /**
    * This variant's own outputs the check does not apply to, left out of its rates. Present only
-   * when there are some. A claim leaves a slot out when either variant's output is one.
+   * when there are some. For a check on parts, these are its parts answered na. A claim leaves
+   * a slot out when either variant's output is one.
    */
   readonly notApplicable?: number;
   /** Yes over yes and no. Null when every verdict is unknown or none is stored. */
@@ -415,6 +424,8 @@ export function makeReport(
     return { trial, case: testCase, value: verdict?.record.value ?? null };
   }
   let ungradedParts = 0;
+  /** Each check's slots still to grade, so a claim waits only for its own check. */
+  const ungradedOf = new Map<string, number>();
   const byName = new Map(config.variants.map((variant) => [variant.name, variant]));
   /** Slots of each pick check where every shown variant wrote the same output. */
   const identicalSlots = new Map<string, Set<string>>();
@@ -517,37 +528,51 @@ export function makeReport(
     variants: config.variants.map((variant) => {
       const values: VerdictValue[] = [];
       let slots = 0;
+      let slotsLeftOut = 0;
       for (const slot of plan.record.slots) {
         if (slot.check !== check.key || !cases.has(slot.case)) {
           continue;
         }
         const testCase = cases.get(slot.case) as Case;
-        // A check on parts counts each part as one of the row's slots.
-        slots +=
-          check.parts === null ? 1 : Math.max(1, testCase.parts.get(check.parts)?.length ?? 0);
         const found = lookup(variant, slot, check);
-        if (found?.parts !== undefined) {
-          // Every graded part counts in the row; a slot still waiting for parts is ungraded.
-          values.push(...found.parts.values());
-          if (found.missing !== undefined) {
+        const counted = judgeOf.get(check.name)?.passed !== false;
+        if (check.parts !== null) {
+          // A row on parts counts parts. A slot the check does not apply to, because its case
+          // lacks the stage or the list, has no parts: it is counted apart, as a slot.
+          if (found?.value?.type === "na") {
+            slotsLeftOut += 1;
+            continue;
+          }
+          slots += testCase.parts.get(check.parts)?.length ?? 0;
+          if (found?.parts !== undefined) {
+            values.push(...found.parts.values());
+          }
+          if (found?.missing !== undefined && counted) {
             ungraded += 1;
+            ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
             ungradedParts += found.missing;
           }
           continue;
         }
+        slots += 1;
         if (found?.value === null) {
           if (isPerson(check)) {
             if (!skipped(check)) {
               forPerson.set(check.name, (forPerson.get(check.name) ?? 0) + 1);
             }
-          } else if (judgeOf.get(check.name)?.passed !== false) {
+          } else if (counted) {
             ungraded += 1;
+            ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
           }
         } else if (found !== null) {
           values.push(found.value);
         }
       }
-      return { variant: variant.name, ...rates(values, slots, scaleOf(check)) };
+      return {
+        variant: variant.name,
+        ...rates(values, slots, scaleOf(check)),
+        ...(slotsLeftOut === 0 ? {} : { slotsLeftOut }),
+      };
     }),
   }));
   const LABELS = "ABCDEFGHI";
@@ -640,7 +665,6 @@ export function makeReport(
       .evaluation;
   const stored = (store?.list("decision") ?? []).map((entry) => entry.record);
   const toRecord: DecisionRecord[] = [];
-  const planFinished = unfinished.trials === 0 && unfinished.ungraded === 0;
   const variantsByName = new Map(config.variants.map((variant) => [variant.name, variant]));
   const claimDecision = (claim: Config["claims"][number]): ClaimDecision => {
     if (saved === undefined) {
@@ -659,8 +683,12 @@ export function makeReport(
     if (skipped(check)) {
       return { state: "skipped" };
     }
-    // A person check's claim is final only once a person has answered its slots too.
-    const finished = planFinished && (forPerson.get(check.name) ?? 0) === 0;
+    // A claim is final once every trial has run and its own check is answered: another
+    // check's grading, or a judge that has not passed, does not hold it.
+    const finished =
+      unfinished.trials === 0 &&
+      (ungradedOf.get(check.name) ?? 0) === 0 &&
+      (forPerson.get(check.name) ?? 0) === 0;
     let expected = 0;
     let leftOut = 0;
     let partsCompared = 0;
@@ -732,16 +760,21 @@ export function makeReport(
     // this grader.
     const comparison = (record: DecisionRecord): boolean =>
       record.check === check.key && record.left === left.key && record.right === right.key;
+    // A person may change an answer after a look is stored, so a person check's look also
+    // names the evidence it was decided from, and is reused only for that same evidence.
+    const current = gatherEvidence(expected, slots);
+    const answers = isPerson(check) ? hashJson(current as unknown as Json) : undefined;
     const thisLook = (record: DecisionRecord): boolean =>
       record.plan === saved.key &&
       record.grader === check.graderKey &&
       record.evaluation === plan.evaluation &&
+      record.answers === answers &&
       comparison(record);
     // A finished plan's look is decided from its stored evidence when there is some, so every
     // claim on this comparison reads one look, whatever order the claims come in.
     const look = finished ? stored.find(thisLook) : undefined;
     const pending = finished ? toRecord.find(thisLook) : undefined;
-    const evidence = look?.evidence ?? pending?.evidence ?? gatherEvidence(expected, slots);
+    const evidence = look?.evidence ?? pending?.evidence ?? current;
     if (finished && look === undefined && pending === undefined) {
       toRecord.push({
         v: RECORD_VERSION,
@@ -753,6 +786,7 @@ export function makeReport(
         right: right.key,
         evaluation: plan.evaluation,
         evidence,
+        ...(answers === undefined ? {} : { answers }),
       });
     }
     const decision: Decision = decideFrom(evidence, {
@@ -1051,8 +1085,22 @@ export function reportText(
         ]),
       ]),
     );
-    const ownLeftOut = check.variants.filter((row) => (row.notApplicable ?? 0) > 0);
-    if (ownLeftOut.length > 0) {
+    const ownLeftOut = check.variants.filter(
+      (row) => (row.notApplicable ?? 0) > 0 || (row.slotsLeftOut ?? 0) > 0,
+    );
+    if (check.parts !== undefined && ownLeftOut.length > 0) {
+      lines.push(
+        `  Each row counts the parts of that variant's own outputs. Parts answered na, left out of its row: ${check.variants
+          .map((row) => `${row.variant} ${row.notApplicable ?? 0}`)
+          .join(
+            ", ",
+          )}. Slots the check does not apply to, because the case lacks the stage or the list, have no parts and are not counted: ${check.variants
+          .map((row) => `${row.variant} ${row.slotsLeftOut ?? 0}`)
+          .join(
+            ", ",
+          )}. A claim leaves a part out when it is na on either side, and a slot when none of its parts pair.`,
+      );
+    } else if (ownLeftOut.length > 0) {
       lines.push(
         `  Each row counts that variant's own outputs. The check does not apply to ${check.variants
           .map((row) => `${row.notApplicable ?? 0} of ${row.variant}'s`)

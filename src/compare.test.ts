@@ -65,8 +65,9 @@ test("compare --json on identical trees prints JSON naming both trees and no tri
     const result = await runCli(["compare", "HEAD", "--json"], { cwd: project });
     assert.equal(result.exitCode, EXIT_OK, result.stderr);
     const facts = JSON.parse(result.stdout);
-    const head = git(project, "rev-parse", "HEAD^{tree}").trim();
-    assert.deepEqual(facts.trees, { working: head, ref: head });
+    // Both trees leave out molabel.toml and the cases file, so they are equal to each other,
+    // not to HEAD's whole tree.
+    assert.equal(facts.trees.working, facts.trees.ref);
     assert.equal(facts.identical, true);
     assert.deepEqual(facts.ran, { working: 0, ref: 0 });
     const text = await runCli(["compare", "HEAD"], { cwd: project });

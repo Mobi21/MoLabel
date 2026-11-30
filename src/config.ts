@@ -273,6 +273,8 @@ export interface Config {
   readonly setup: readonly string[] | null;
   /** Folders, relative to the project, linked into a worktree from the main checkout. */
   readonly link: readonly string[];
+  /** The cases file, as `cases` names it, relative to the project. */
+  readonly casesPath: string;
   /** The model routes `[routes.<name>]` names. Running and code checks never use them. */
   readonly routes: readonly RouteSettings[];
   /**
@@ -485,6 +487,15 @@ export function appliesToAny(
   return cases.some((testCase) => checkApplies(check, testCase));
 }
 
+/**
+ * The files that only describe how a project is graded: molabel.toml and the cases file. The
+ * working-tree hash leaves them out, since what in them can change a trial is already in the
+ * case keys, the variant settings and the evaluation hash.
+ */
+export function gradingFiles(config: Pick<Config, "casesPath">): string[] {
+  return [CONFIG_FILE, config.casesPath];
+}
+
 /** Reads `molabel.toml` and the cases it names from a project folder. */
 export function loadConfig(project: string): Config {
   const file = CONFIG_FILE;
@@ -692,6 +703,7 @@ export function loadConfig(project: string): Config {
     setup,
     link,
     routes,
+    casesPath: casesFile,
     people,
     mask:
       root.mask === undefined

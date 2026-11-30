@@ -103,6 +103,51 @@ const unknown = (reason: string): VerdictValue => ({ type: "unknown", reason });
 /** The verdict of a check on a stage its case does not have: no command runs, no judge is asked. */
 const NOT_APPLICABLE: VerdictValue = { type: "na" };
 
+/**
+ * Splits items into batches of at most `size`, keeping together the items of one group, such
+ * as the parts of one output: a batch holds whole groups, and a group is split only when it
+ * alone has more items than `size`. Items keep their order.
+ */
+export function keepTogether<T>(
+  items: readonly T[],
+  size: number,
+  groupOf: (item: T) => unknown,
+): T[][] {
+  const groups: T[][] = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    if (last !== undefined && groupOf(last[0] as T) === groupOf(item)) {
+      last.push(item);
+    } else {
+      groups.push([item]);
+    }
+  }
+  const batches: T[][] = [];
+  let current: T[] = [];
+  for (const group of groups) {
+    if (current.length > 0 && current.length + group.length > size) {
+      batches.push(current);
+      current = [];
+    }
+    for (let start = 0; start < group.length; start += size) {
+      const piece = group.slice(start, start + size);
+      if (piece.length === size || start + size < group.length) {
+        if (current.length > 0) {
+          batches.push(current);
+          current = [];
+        }
+        batches.push(piece);
+      } else {
+        current.push(...piece);
+      }
+    }
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
 /** Which count of grade's summary a verdict adds to. */
 function countOf(value: VerdictValue): "yes" | "no" | "unknown" | "score" | "na" {
   switch (value.type) {
@@ -750,8 +795,8 @@ export async function grade(
   // stops new batches; what was answered is stored, and the limited batch is left ungraded.
   const batches: { check: JudgeCheck; items: { wanted: Wanted; item: JudgeItem }[] }[] = [];
   for (const { check, items } of judged.values()) {
-    for (let start = 0; start < items.length; start += check.test.batch) {
-      batches.push({ check, items: items.slice(start, start + check.test.batch) });
+    for (const batch of keepTogether(items, check.test.batch, (entry) => entry.wanted.output)) {
+      batches.push({ check, items: batch });
     }
   }
   const spent: UsageRecord[] = [];

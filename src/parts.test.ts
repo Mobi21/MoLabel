@@ -140,14 +140,16 @@ test("parts pair by id and average into each slot, worked by hand", async () => 
     );
     assert.ok(Math.abs(decision.againstBetter.estimate - 0.09375) < 1e-12);
     assert.ok(Math.abs(decision.againstWorse.estimate - 0.15625) < 1e-12);
-    // Rows count parts: 11 parts, and c5, whose slot has no parts list, counts once. Left has
-    // 3 that do not apply (two na parts and c5), so 9 of its 12 count; right has c5 and one
-    // unknown part.
+    // Rows count parts only: 11 parts per variant. Left answered 2 of them na, so 9 count;
+    // right has one unknown. c5, with no parts list, is a slot without parts, counted apart.
     const [left, right] = report.checks[0].variants;
-    assert.deepEqual([left.slots, left.graded, left.notApplicable, left.unknown], [9, 9, 3, 0]);
     assert.deepEqual(
-      [right.slots, right.graded, right.notApplicable, right.unknown],
-      [11, 11, 1, 1],
+      [left.slots, left.graded, left.notApplicable, left.unknown, left.slotsLeftOut],
+      [9, 9, 2, 0, 1],
+    );
+    assert.deepEqual(
+      [right.slots, right.graded, right.notApplicable, right.unknown, right.slotsLeftOut],
+      [11, 11, undefined, 1, 1],
     );
     const text = (await runCli(["report"], { cwd: directory })).stdout;
     assert.match(

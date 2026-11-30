@@ -211,6 +211,12 @@ export interface PlanRecord {
   /** Keys of the variant records, in config order. */
   readonly variants: readonly Hash[];
   readonly slots: readonly PlanSlot[];
+  /**
+   * A hash of every planned case's part lists, when any case has parts. Parts are not in the
+   * case key, so without this an edit to a part would leave the plan, and its stored looks,
+   * as they were. Absent when no case has parts, and then left out of the key.
+   */
+  readonly parts?: Hash;
 }
 
 /**
@@ -259,6 +265,12 @@ export interface DecisionRecord {
    * "better" and against "worse".
    */
   readonly evidence: Evidence;
+  /**
+   * For a check a person answers: a hash of the evidence, since a person may change an answer
+   * after a look is stored, and the look must then be a new one. Absent for every other check,
+   * whose verdicts never change under one grader, and then left out of the key.
+   */
+  readonly answers?: Hash;
 }
 
 /**
@@ -453,12 +465,14 @@ function identityOf(record: AnyRecord): Json {
         regressBy: record.regressBy,
         claimsFile: record.claimsFile,
       };
-    case "plan":
-      return {
+    case "plan": {
+      const plan = {
         evaluation: record.evaluation,
         variants: record.variants,
         slots: record.slots,
       };
+      return record.parts === undefined ? plan : { ...plan, parts: record.parts };
+    }
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
     case "decision": {
@@ -470,7 +484,8 @@ function identityOf(record: AnyRecord): Json {
         left: record.left,
         right: record.right,
       };
-      return { ...look, evaluation: record.evaluation };
+      const evaluated = { ...look, evaluation: record.evaluation };
+      return record.answers === undefined ? evaluated : { ...evaluated, answers: record.answers };
     }
     case "discard":
       return { trial: record.trial };
