@@ -14,6 +14,7 @@ import {
   defaultRouteMaker,
   isJudge,
   type JudgeCheck,
+  judgeNeeded,
   judgeStatus,
   type RouteMaker,
   statusText,
@@ -69,6 +70,8 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
 }
 
 const unknown = (reason: string): VerdictValue => ({ type: "unknown", reason });
+/** The verdict of a check on a stage its case does not have: no command runs, no judge is asked. */
+const NOT_APPLICABLE: VerdictValue = { type: "na" };
 
 /** Which count of grade's summary a verdict adds to. */
 function countOf(value: VerdictValue): "yes" | "no" | "unknown" | "score" | "na" {
@@ -194,6 +197,9 @@ export async function answer(
 ): Promise<VerdictValue | null> {
   const { check } = wanted;
   const { test } = check;
+  if (!wanted.case.stages.includes(check.stage)) {
+    return NOT_APPLICABLE;
+  }
   if (wanted.output === null) {
     return unknown(`the trial wrote no ${check.stage} stage`);
   }
@@ -355,6 +361,9 @@ export function usageTotals(records: readonly UsageRecord[]): UsageTotals {
  */
 function judgeItem(wanted: Wanted, store: Store): JudgeItem | VerdictValue {
   const { check } = wanted;
+  if (!wanted.case.stages.includes(check.stage)) {
+    return NOT_APPLICABLE;
+  }
   if (wanted.output === null) {
     return unknown(`the trial wrote no ${check.stage} stage`);
   }
@@ -418,6 +427,20 @@ export async function grade(
   // A judge's verdicts count only once that exact judge has passed its check, so an unchecked
   // judge is not asked at all.
   const judges = config.checks.filter(isJudge).map((check) => {
+    if (
+      !judgeNeeded(
+        check,
+        config,
+        store.list("trial").map((entry) => entry.record),
+        false,
+      )
+    ) {
+      return {
+        check: check.name,
+        status: "judge not needed: its check applies to no case",
+        refused: false,
+      };
+    }
     const status = judgeStatus(check, store);
     return { check: check.name, status: statusText(status), refused: status.state !== "passed" };
   });

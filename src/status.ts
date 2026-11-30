@@ -132,7 +132,11 @@ export function projectStatus(input: StatusInput): Status {
     });
   }
 
-  const judges = config.checks.filter(isJudge);
+  // A judge whose check applies to no planned case needs no route and no check.
+  const needed = new Set(
+    report.checks.filter((entry) => entry.judge?.needed === true).map((entry) => entry.name),
+  );
+  const judges = config.checks.filter(isJudge).filter((check) => needed.has(check.name));
   const routeNames = [...new Set(judges.map((check) => check.test.route.name))];
   for (const name of routeNames) {
     const row = doctor?.rows.find((entry) => entry.name === name);

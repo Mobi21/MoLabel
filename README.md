@@ -91,9 +91,9 @@ molabel --help             this list
 
 ## Cases and the run command
 
-A case is one line of the cases file, as JSON: `id` and `input`, and optionally `key` (the right answer, which the run command never sees), `family` (related cases share one) and `group` (families that are not independent share one). `heldOut: true` keeps a case out of every run unless `--held-out` is given.
+A case is one line of the cases file, as JSON: `id` and `input`, and optionally `key` (the right answer, which the run command never sees), `family` (related cases share one) and `group` (families that are not independent share one). `heldOut: true` keeps a case out of every run unless `--held-out` is given. `stages`, a list of declared stage names in declared order, says which stages this case has, for projects whose cases differ, such as one request or several: the run command writes only those, and a check on a stage the case does not have gives "does not apply" with no command run and no judge or person asked, so the claim leaves that case out. A case without `stages` has every stage. An unknown name, an empty list, a repeat or the wrong order is an error naming the line. Editing a case's `stages` makes it a new case, so its trials run again; listing every stage is also a different case from leaving `stages` out. A judge whose check applies to no case is never asked and needs no `molabel calibrate`.
 
-`run` is the command that runs your system on one case, as a list, started without a shell. Each trial runs it in a fresh empty folder, with `{project}` in the command replaced by your project's folder. It gets `MOLABEL_INPUT`, a file holding the case's input; `MOLABEL_OUTPUT`, a folder to write one file per stage into, named after the stage; `MOLABEL_SETTINGS`, the variant's settings as JSON; and `MOLABEL_CASE` and `MOLABEL_TRIAL`. A trial that exits 0 with every stage is complete. One that crashes or times out is failed and is retried up to 3 attempts in all. Other settings: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4) and `held_out`, a list of case ids.
+`run` is the command that runs your system on one case, as a list, started without a shell. Each trial runs it in a fresh empty folder, with `{project}` in the command replaced by your project's folder. It gets `MOLABEL_INPUT`, a file holding the case's input; `MOLABEL_OUTPUT`, a folder to write one file per stage into, named after the stage; `MOLABEL_SETTINGS`, the variant's settings as JSON; `MOLABEL_CASE` and `MOLABEL_TRIAL`; and `MOLABEL_STAGES`, the stages this case has as a JSON list. A trial that exits 0 with every stage its case has is complete; writing a stage the case does not have fails it. One that crashes or times out is failed and is retried up to 3 attempts in all. Other settings: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4) and `held_out`, a list of case ids.
 
 Each `[variants.<name>]` table holds the settings that variant changes, which reach the run command as `MOLABEL_SETTINGS`. `run`, `grade` and `report` need at least one variant, and a claim compares two.
 
@@ -155,7 +155,7 @@ What the runner does not do:
 
 `molabel status` lists what stands between your project and a final decision, in order, each with the exact command that fixes it: check a route with `molabel doctor`, check a judge with `molabel calibrate`, run trials with `molabel run --go`, grade with `molabel grade`. Some fixes are edits to `molabel.toml`, and it says so. When nothing blocks, it prints each claim's final result. It only reads, asks no model, and exits 5 while something blocks. Run what it says until it says nothing blocks; an agent can do the same with `status --json`, whose shape is in [docs/DESIGN.md](docs/DESIGN.md#status-gate-and-export).
 
-In CI, `molabel gate` fails with exit code 3 when a claim's final result is worse. Weak, unfinished and "cannot tell" results pass, and it prints each one with its reason. `molabel gate --strict` also fails, with code 6, when the evaluation did not complete for a claim: no saved plan, trials or grading unfinished, too many results missing, a judge not checked, or a weak "worse". A final "cannot tell" for any other reason passes it. `gate` stores nothing, while `report` stores the first final result it reaches, so a gate in CI never counts as a look.
+In CI, `molabel gate` fails with exit code 3 when a claim's final result is worse. Weak, unfinished and "cannot tell" results pass, and it prints each one with its reason. `molabel gate --strict` also fails, with code 6, when the evaluation did not complete for a claim: no saved plan, trials or grading unfinished, too many results missing, a judge not checked, or a weak "worse". A final "cannot tell" for any other reason passes it. `gate` stores nothing, while `report` stores the first final result it reaches, so a gate in CI never counts as a look. `gate --strict` judges claims, so when every claim's check applies to no case it passes even if trials failed, and `molabel status` still reports those failed trials.
 
 ## AI judges
 
@@ -250,6 +250,7 @@ npm run check:init
 npm run check:review
 npm run check:pick
 npm run check:score
+npm run check:stages
 npm run perf:store
 npm run perf:run
 npm run perf:report      # -- 2400 for 24,000 verdicts

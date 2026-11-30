@@ -20,6 +20,7 @@ import {
   calibrate,
   defaultRouteMaker,
   isJudge,
+  judgeNeeded,
   judgeStatus,
   type RouteMaker,
   statusText,
@@ -471,14 +472,16 @@ function limitLine(limit: { readonly check: string; readonly message: string }):
  * Runs the judge check for every judged check that names known-answer items, under the run
  * lock. A judge already checked on the same items is not asked again.
  */
+const NOT_NEEDED = "judge not needed: its check applies to no case";
+
 async function calibrateCommand(
   flags: ReadonlySet<string>,
   options: CliOptions,
 ): Promise<CliResult> {
   const project = options.cwd;
   const { config } = loadProject(project);
-  const judges = config.checks.filter(isJudge);
-  if (judges.length === 0) {
+  const configured = config.checks.filter(isJudge);
+  if (configured.length === 0) {
     return {
       exitCode: EXIT_OK,
       stdout: 'No judged checks. A check with by = "judge" names a route and a question.\n',
@@ -488,10 +491,20 @@ async function calibrateCommand(
   const lock = takeRunLock(join(project, STORE_DIR));
   try {
     const store = new Store(join(project, STORE_DIR));
-    const results: { check: string; result: CalibrateResult; status: string }[] = [];
+    const results: {
+      check: string;
+      result: CalibrateResult | { readonly kind: "not needed" };
+      status: string;
+    }[] = [];
     const before = new Set(store.list("usage").map((entry) => entry.key));
     try {
-      for (const check of judges) {
+      // A judge whose check applies to no case that can be asked about is not checked.
+      const trials = store.list("trial").map((entry) => entry.record);
+      for (const check of configured) {
+        if (!judgeNeeded(check, config, trials, false)) {
+          results.push({ check: check.name, result: { kind: "not needed" }, status: NOT_NEEDED });
+          continue;
+        }
         const result = await calibrate(
           check,
           store,
@@ -511,7 +524,9 @@ async function calibrateCommand(
       );
       const lines: string[] = [];
       for (const { check, result, status } of results) {
-        if (result.kind === "checked") {
+        if (result.kind === "not needed") {
+          lines.push(`Check ${check}: ${status}.`);
+        } else if (result.kind === "checked") {
           lines.push(`Check ${check}: ${status}${result.fresh ? "." : ", stored before."}`);
         } else if (result.kind === "limit") {
           lines.push(limitLine({ check, message: result.message }));
@@ -529,7 +544,11 @@ async function calibrateCommand(
         ? EXIT_LIMITED
         : options.stop?.aborted
           ? EXIT_STOPPED
-          : kinds.every((result) => result.kind === "checked" && result.record.passed)
+          : kinds.every(
+                (result) =>
+                  result.kind === "not needed" ||
+                  (result.kind === "checked" && result.record.passed),
+              )
             ? EXIT_OK
             : EXIT_TRIALS_FAILED;
       const stdout = flags.has("--json")

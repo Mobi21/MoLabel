@@ -89,6 +89,8 @@ function trialEnvironment(task: Task, input: string, output: string): NodeJS.Pro
     MOLABEL_SETTINGS: canonicalJson(task.variant.record.settings),
     MOLABEL_CASE: task.case.record.id,
     MOLABEL_TRIAL: String(task.n),
+    // The stages this case has, as a JSON list: every declared stage, or the case's own.
+    MOLABEL_STAGES: JSON.stringify(task.case.stages),
   });
 }
 
@@ -290,14 +292,17 @@ export async function runTrial(
     if (reason === null) {
       const written = readdirSync(output, { withFileTypes: true });
       const undeclared = written
-        .filter((entry) => !entry.isFile() || !config.stages.includes(entry.name))
+        .filter((entry) => !entry.isFile() || !task.case.stages.includes(entry.name))
         .map((entry) => entry.name)
         .sort();
       if (undeclared.length > 0) {
-        reason = `wrote undeclared stage ${undeclared.join(", ")}; declared: ${config.stages.join(", ")}`;
+        reason =
+          task.case.stages.length === config.stages.length
+            ? `wrote undeclared stage ${undeclared.join(", ")}; declared: ${config.stages.join(", ")}`
+            : `wrote stage ${undeclared.join(", ")}, which case ${task.case.record.id} does not have; its stages: ${task.case.stages.join(", ")}`;
       } else {
         const missing: string[] = [];
-        for (const stage of config.stages) {
+        for (const stage of task.case.stages) {
           if (!written.some((entry) => entry.name === stage)) {
             missing.push(stage);
             continue;

@@ -72,6 +72,10 @@ export function buildQueue(
         if (first === undefined || entries.some((entry) => entry === undefined)) {
           continue;
         }
+        // A case without the check's stage has nothing to show: the check does not apply.
+        if (!first.case.stages.includes(check.stage)) {
+          continue;
+        }
         const outputs = entries.map(
           (entry) =>
             entry?.trial.record.stages.find((stage) => stage.name === check.stage)?.output ?? null,
@@ -97,6 +101,9 @@ export function buildQueue(
       continue;
     }
     for (const { trial, case: testCase } of graded) {
+      if (!testCase.stages.includes(check.stage)) {
+        continue;
+      }
       const wanted = wantedVerdict(check, trial, testCase);
       const item = itemKey(wanted.verdict);
       if (wanted.output === null) {

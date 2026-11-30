@@ -29,6 +29,12 @@ export interface CaseRecord {
   readonly input: Hash;
   /** The expected answer. Stored apart from the input and never given to the run command. */
   readonly key: Hash | null;
+  /**
+   * The declared stages this case has, when it has only some of them. Absent when it has every
+   * stage, and then left out of the key; set, it is part of the key, so editing it makes a new
+   * case whose trials run again.
+   */
+  readonly stages?: readonly string[];
 }
 
 /** One version of the system under test: the settings it runs with, in the files it runs on. */
@@ -384,8 +390,8 @@ export function hashJson(value: Json): Hash {
  */
 function identityOf(record: AnyRecord): Json {
   switch (record.kind) {
-    case "case":
-      return {
+    case "case": {
+      const identity = {
         id: record.id,
         family: record.family,
         group: record.group,
@@ -393,6 +399,8 @@ function identityOf(record: AnyRecord): Json {
         input: record.input,
         key: record.key,
       };
+      return record.stages === undefined ? identity : { ...identity, stages: [...record.stages] };
+    }
     case "variant":
       return { settings: record.settings, tree: record.tree };
     case "output":

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { Check, JudgeTest } from "./config.ts";
+import { appliesToAny, type Check, type Config, type JudgeTest } from "./config.ts";
 import { type JudgeItem, judgePrompt, readJudgeReply } from "./judge-prompt.ts";
 import {
   type CalibrationRecord,
@@ -7,6 +7,7 @@ import {
   hashText,
   keyOf,
   RECORD_VERSION,
+  type TrialRecord,
   type UsageRecord,
   type VerdictValue,
 } from "./records.ts";
@@ -21,6 +22,26 @@ export const defaultRouteMaker: RouteMaker = (settings) => makeRoute(settings);
 
 export interface JudgeCheck extends Check {
   readonly test: JudgeTest;
+}
+
+/**
+ * Whether a judge must pass its check: its check applies to a case whose verdicts can be asked
+ * for. Those are the cases a plan includes, held-out ones only when `heldOut` is set, and any
+ * held-out case that already has a trial, since `grade` grades every finished trial. A judge
+ * whose check applies to none of them is never asked, so it needs no check. Report, status,
+ * grade and calibrate all decide with this one rule.
+ */
+export function judgeNeeded(
+  check: Check,
+  config: Pick<Config, "cases">,
+  trials: readonly Pick<TrialRecord, "case">[],
+  heldOut: boolean,
+): boolean {
+  const ran = new Set(trials.map((trial) => trial.case));
+  const askable = config.cases.filter(
+    (testCase) => !testCase.record.heldOut || heldOut || ran.has(testCase.key),
+  );
+  return appliesToAny(check, askable);
 }
 
 export function isJudge(check: Check): check is JudgeCheck {

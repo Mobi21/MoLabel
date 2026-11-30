@@ -16,7 +16,7 @@ Then finish the config by reading the project:
 - Lines marked `# FILL IN:` hold a placeholder. Replace each value, and the placeholder key itself where it says so (a variant's `setting = ...` becomes the real setting, such as `model = "small"`).
 - Lines marked `# GUESS:` are init's guesses. Check each one against the project.
 - `run` must start the system on one case, with no shell. It gets `MOLABEL_INPUT` (a file holding the input) and `MOLABEL_OUTPUT` (a folder), and must write one file per stage there, named after the stage. `MOLABEL_SETTINGS` holds the variant's settings as JSON. If the project's entry point does not work this way, write a small wrapper script and point `run` at it.
-- Cases are JSON Lines: `id`, `input`, and `key` for the right answer. Write real cases from the project's own examples or tests. Give related cases the same `family`, and families that are not independent the same `group`. Use at least 5 groups, or every claim will say "too few cases".
+- Cases are JSON Lines: `id`, `input`, and `key` for the right answer. Write real cases from the project's own examples or tests. Give related cases the same `family`, and families that are not independent the same `group`. Use at least 5 groups, or every claim will say "too few cases". When cases differ in which stages they have, give a case `stages`, the declared stages it has, and have `run` write only the stages `MOLABEL_STAGES` lists.
 - Keep one claim per question you were asked. `left` is the variant you expect to be better.
 
 ## 2. Loop on status
