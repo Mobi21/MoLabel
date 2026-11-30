@@ -44,6 +44,7 @@
     "live:judge": "node scripts/judge-live.mjs",
     "check:score": "node scripts/score-test.mjs",
     "check:stages": "node scripts/stages-test.mjs",
+    "perf:second-judge": "node scripts/perf-parts.mjs --paired",
     "perf:parts": "node scripts/perf-parts.mjs",
     "check:parts": "node scripts/parts-test.mjs",
     "check:import": "node scripts/import-test.mjs",

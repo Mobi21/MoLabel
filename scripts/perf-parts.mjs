@@ -6,6 +6,7 @@
 // `molabel --version`.
 //
 //   node scripts/perf-parts.mjs [cases]
+//   npm run perf:second-judge  (400 cases, two fake judges, a quarter sample)
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +18,8 @@ import { evaluationHash, hashText, keyOf } from "../dist/records.js";
 import { Store } from "../dist/store.js";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
-const CASES = Number(process.argv[2] ?? 1000);
+const paired = process.argv[2] === "--paired";
+const CASES = Number(paired ? (process.argv[3] ?? 400) : (process.argv[2] ?? 1000));
 const PARTS = 24;
 const RUNS = 10;
 
@@ -85,6 +87,23 @@ function project(root, kind) {
       "[variants.b]",
       "x = 2",
       ...check,
+      ...(kind === "paired"
+        ? [
+            'agrees_with = "second"',
+            "sample = 0.25",
+            "[routes.second]",
+            'type = "fake"',
+            'script = "second.json"',
+            "[checks.second]",
+            'by = "judge"',
+            'stage = "answer"',
+            'route = "second"',
+            'parts = "points"',
+            "batch = 1",
+            'question = "Is the point covered?"',
+            'known = "known.jsonl"',
+          ]
+        : []),
       "[claims.a-covers-more]",
       'text = "a covers more"',
       'measure = "points"',
@@ -153,6 +172,16 @@ writeFileSync(process.env.MOLABEL_ANSWER_FILE, JSON.stringify(answers));
       .map((item) => JSON.stringify(item))
       .join("\n"),
   );
+  if (kind === "paired") {
+    const answer = (value) =>
+      JSON.stringify({ verdicts: [{ item: 1, answer: value, reason: "ok" }] });
+    writeFileSync(
+      join(directory, "second.json"),
+      JSON.stringify({
+        replies: [{ when: "KNOWN-NO", text: answer("no") }, { text: answer("yes") }],
+      }),
+    );
+  }
   const config = loadConfig(directory);
   const evaluation = evaluationHash(config.evaluation);
   const plan = makePlan(config, [], { discarded: new Set() });
@@ -198,9 +227,9 @@ writeFileSync(process.env.MOLABEL_ANSWER_FILE, JSON.stringify(answers));
 const root = mkdtempSync(join(tmpdir(), "molabel-perf-parts-"));
 try {
   const results = {};
-  for (const kind of ["command", "judge"]) {
+  for (const kind of paired ? ["paired"] : ["command", "judge"]) {
     const directory = project(root, kind);
-    if (kind === "judge") {
+    if (kind !== "command") {
       const calibrated = spawnSync(process.execPath, [BIN, "calibrate"], {
         cwd: directory,
         stdio: "ignore",
@@ -219,26 +248,46 @@ try {
     }
     results[kind] = { directory, grade: median(runs) };
   }
-  const store = new Store(join(results.command.directory, ".molabel"));
+  const directory = paired ? results.paired.directory : results.command.directory;
+  const store = new Store(join(directory, ".molabel"));
   const verdicts = store.count("verdict");
   store.close();
   // The first report stores the final result; the timed ones only read.
-  await timed(["report"], results.command.directory);
+  await timed(["report"], directory);
   const reports = [];
   const versions = [];
   for (let run = 0; run < RUNS; run += 1) {
-    reports.push(await timed(["report"], results.command.directory));
-    versions.push(await timed(["--version"], results.command.directory));
+    reports.push(await timed(["report"], directory));
+    versions.push(await timed(["--version"], directory));
   }
   console.log(
     `store: ${CASES} cases with ${PARTS} parts on 2 variants, ${2 * CASES} outputs, ${verdicts} part verdicts`,
   );
-  console.log(
-    `molabel grade, command check, one process per output: median ${(results.command.grade / 1000).toFixed(2)} s of ${RUNS} runs`,
-  );
-  console.log(
-    `molabel grade, fake judge, ${PARTS} parts per call: median ${(results.judge.grade / 1000).toFixed(2)} s of ${RUNS} runs`,
-  );
+  if (paired) {
+    const report = spawnSync(process.execPath, [BIN, "report", "--json"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    const [pair] = JSON.parse(report.stdout).secondJudges;
+    if (
+      !pair.compared ||
+      pair.compared !== pair.sampled ||
+      pair.agreed !== pair.compared ||
+      verdicts !== CASES * PARTS * 2 + pair.compared
+    ) {
+      throw new Error("Expected every sampled part to have two agreeing verdicts");
+    }
+    console.log(
+      `molabel grade, paired fake judges: median ${(results.paired.grade / 1000).toFixed(2)} s of ${RUNS} runs; ${pair.compared} parts compared`,
+    );
+  } else {
+    console.log(
+      `molabel grade, command check, one process per output: median ${(results.command.grade / 1000).toFixed(2)} s of ${RUNS} runs`,
+    );
+    console.log(
+      `molabel grade, fake judge, ${PARTS} parts per call: median ${(results.judge.grade / 1000).toFixed(2)} s of ${RUNS} runs`,
+    );
+  }
   console.log(
     `molabel report over ${verdicts} part verdicts: median ${median(reports).toFixed(0)} ms of ${RUNS} runs`,
   );

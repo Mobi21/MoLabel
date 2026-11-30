@@ -481,6 +481,10 @@ function gradeText(summary: GradeSummary, config: Config): string {
   if (summary.usage.calls > 0) {
     lines.push(usageLine(summary.usage));
   }
+  for (const hit of summary.secondJudgeLimits ?? [])
+    lines.push(
+      `Second judge ${hit.check} paused at its usage limit: ${hit.message}. Run grade again to resume its sample.`,
+    );
   if (summary.limit !== null) {
     lines.push(limitLine(summary.limit));
   }
@@ -535,7 +539,11 @@ async function calibrateCommand(
     try {
       // A judge whose check applies to no case that can be asked about is not checked.
       const trials = store.list("trial").map((entry) => entry.record);
-      for (const check of configured) {
+      const ordered = [
+        ...config.primaryChecks.filter(isJudge),
+        ...configured.filter((check) => config.secondJudges.has(check.name)),
+      ];
+      for (const check of ordered) {
         if (!judgeNeeded(check, config, trials)) {
           results.push({ check: check.name, result: { kind: "not needed" }, status: NOT_NEEDED });
           continue;
@@ -552,7 +560,10 @@ async function calibrateCommand(
           result,
           status: statusText(judgeStatus(check, store, config.split)),
         });
-        if (result.kind === "limit" || result.kind === "stopped") {
+        if (
+          (result.kind === "limit" && !config.secondJudges.has(check.name)) ||
+          result.kind === "stopped"
+        ) {
           break;
         }
       }
@@ -569,7 +580,11 @@ async function calibrateCommand(
         } else if (result.kind === "checked") {
           lines.push(`Check ${check}: ${status}${result.fresh ? "." : ", stored before."}`);
         } else if (result.kind === "limit") {
-          lines.push(limitLine({ check, message: result.message }));
+          lines.push(
+            config.secondJudges.has(check)
+              ? `Second judge ${check} calibration paused at its usage limit: ${result.message}.`
+              : limitLine({ check, message: result.message }),
+          );
         } else if (result.kind === "stopped") {
           lines.push(`Check ${check}: stopped.`);
         } else {
@@ -579,7 +594,14 @@ async function calibrateCommand(
       if (spent.calls > 0) {
         lines.push(usageLine(spent));
       }
-      const kinds = results.map((entry) => entry.result);
+      const secondJudgeLimits = results.flatMap(({ check, result }) =>
+        result.kind === "limit" && config.secondJudges.has(check)
+          ? [{ check, message: result.message }]
+          : [],
+      );
+      const kinds = results
+        .filter((entry) => !config.secondJudges.has(entry.check) || entry.result.kind !== "limit")
+        .map((entry) => entry.result);
       const exitCode = kinds.some((result) => result.kind === "limit")
         ? EXIT_LIMITED
         : options.stop?.aborted
@@ -592,7 +614,7 @@ async function calibrateCommand(
             ? EXIT_OK
             : EXIT_TRIALS_FAILED;
       const stdout = flags.has("--json")
-        ? `${JSON.stringify({ judges: results, usage: spent }, null, 2)}\n`
+        ? `${JSON.stringify({ judges: results, usage: spent, ...(secondJudgeLimits.length ? { secondJudgeLimits } : {}) }, null, 2)}\n`
         : `${lines.join("\n")}\n`;
       return { exitCode, stdout, stderr: "" };
     } finally {
@@ -1058,9 +1080,9 @@ function variantOn(name: string, settings: Json, tree: Hash): Variant {
   return { name, record, key: keyOf(record) };
 }
 
-/** One claim per check: the working tree against the ref, with no thresholds. */
+/** One claim per primary check: the working tree against the ref, with no thresholds. */
 function compareClaims(config: Config, ref: string): { claims: Claim[]; hash: Hash } {
-  const read = config.checks.map((check) => ({
+  const read = config.primaryChecks.map((check) => ({
     name: check.name,
     text: `The working tree against ${ref} on ${check.name}`,
     measure: check.name,

@@ -9,7 +9,14 @@ import {
   type Variant,
 } from "./config.ts";
 import { personItemCases } from "./gold.ts";
-import { inSample, itemIdentity, splitContext, wantedVerdict, wantedVerdicts } from "./grade.ts";
+import {
+  gradedTrials,
+  inSample,
+  itemIdentity,
+  splitContext,
+  wantedVerdict,
+  wantedVerdicts,
+} from "./grade.ts";
 import { isJudge, judgeNeeded, judgeStatus, statusText } from "./judge.ts";
 import {
   isPerson,
@@ -262,12 +269,11 @@ export interface Report {
     readonly same: number;
     readonly cannotSay: number;
   }[];
-  /** For each judge with agrees_with: how often its verdict matches a person's on the same output. */
   /**
    * For each judge whose agrees_with names a second judge: how often the two agree on the sampled
    * items of this split's finished trials MoLabel ran.
    */
-  readonly secondJudges: readonly {
+  readonly secondJudges?: readonly {
     readonly first: string;
     readonly second: string;
     /** The share of items in the sample. */
@@ -289,6 +295,7 @@ export interface Report {
     /** How the second judge was checked, when it has not passed: it is not asked until it has. */
     readonly status: string | null;
   }[];
+  /** For each judge with agrees_with: how often its verdict matches a person's on the same output. */
   readonly agreement: readonly {
     readonly judge: string;
     readonly person: string;
@@ -625,77 +632,75 @@ export function makeReport(config: Config, store: Store | null): Report {
   let ungraded = 0;
   const forPerson = new Map<string, number>();
   // A second judge has no rows of its own: its verdicts appear only in its agreement figure.
-  const checks = config.checks
-    .filter((check) => !config.secondJudges.has(check.name))
-    .map((check) => ({
-      name: check.name,
-      stage: check.stage,
-      ...(check.stages === undefined ? {} : { stages: check.stages }),
-      judge: judgeOf.get(check.name) ?? null,
-      ...(check.parts === null ? {} : { parts: check.parts }),
-      person: isPerson(check)
-        ? skipped(check)
-          ? 'skipped, because people = "none"'
-          : check.test.scale === null
-            ? "answered by a person, pass or fail"
-            : `answered by a person on a scale of ${check.test.scale.min} to ${check.test.scale.max}; a score counts as (score - ${check.test.scale.min}) / ${check.test.scale.max - check.test.scale.min}, from 0 to 1`
-        : null,
-      variants: config.variants.map((variant) => {
-        const values: VerdictValue[] = [];
-        let slots = 0;
-        let slotsLeftOut = 0;
-        for (const slot of plan.record.slots) {
-          if (slot.check !== check.key || !cases.has(slot.case)) {
-            continue;
-          }
-          const testCase = cases.get(slot.case) as Case;
-          const found = lookup(variant, slot, check);
-          const counted = judgeOf.get(check.name)?.passed !== false;
-          if (check.parts !== null) {
-            // A row on parts counts parts. A slot the check does not apply to, because its case
-            // lacks the stage or the list, has no parts: it is counted apart, as a slot.
-            if (found?.value?.type === "na") {
-              slotsLeftOut += 1;
-              continue;
-            }
-            slots += testCase.parts.get(check.parts)?.length ?? 0;
-            if (found?.parts !== undefined) {
-              for (const value of found.parts.values()) {
-                values.push(value);
-              }
-            }
-            if (found?.missing !== undefined && counted) {
-              ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
-              if (!toImport(found.trial)) {
-                ungraded += 1;
-                ungradedParts += found.missing;
-              }
-            }
-            continue;
-          }
-          slots += 1;
-          if (found?.value === null) {
-            if (isPerson(check)) {
-              if (!skipped(check)) {
-                forPerson.set(check.name, (forPerson.get(check.name) ?? 0) + 1);
-              }
-            } else if (counted) {
-              ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
-              if (!toImport(found.trial)) {
-                ungraded += 1;
-              }
-            }
-          } else if (found !== null) {
-            values.push(found.value);
-          }
+  const checks = config.primaryChecks.map((check) => ({
+    name: check.name,
+    stage: check.stage,
+    ...(check.stages === undefined ? {} : { stages: check.stages }),
+    judge: judgeOf.get(check.name) ?? null,
+    ...(check.parts === null ? {} : { parts: check.parts }),
+    person: isPerson(check)
+      ? skipped(check)
+        ? 'skipped, because people = "none"'
+        : check.test.scale === null
+          ? "answered by a person, pass or fail"
+          : `answered by a person on a scale of ${check.test.scale.min} to ${check.test.scale.max}; a score counts as (score - ${check.test.scale.min}) / ${check.test.scale.max - check.test.scale.min}, from 0 to 1`
+      : null,
+    variants: config.variants.map((variant) => {
+      const values: VerdictValue[] = [];
+      let slots = 0;
+      let slotsLeftOut = 0;
+      for (const slot of plan.record.slots) {
+        if (slot.check !== check.key || !cases.has(slot.case)) {
+          continue;
         }
-        return {
-          variant: variant.name,
-          ...rates(values, slots, scaleOf(check)),
-          ...(slotsLeftOut === 0 ? {} : { slotsLeftOut }),
-        };
-      }),
-    }));
+        const testCase = cases.get(slot.case) as Case;
+        const found = lookup(variant, slot, check);
+        const counted = judgeOf.get(check.name)?.passed !== false;
+        if (check.parts !== null) {
+          // A row on parts counts parts. A slot the check does not apply to, because its case
+          // lacks the stage or the list, has no parts: it is counted apart, as a slot.
+          if (found?.value?.type === "na") {
+            slotsLeftOut += 1;
+            continue;
+          }
+          slots += testCase.parts.get(check.parts)?.length ?? 0;
+          if (found?.parts !== undefined) {
+            for (const value of found.parts.values()) {
+              values.push(value);
+            }
+          }
+          if (found?.missing !== undefined && counted) {
+            ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
+            if (!toImport(found.trial)) {
+              ungraded += 1;
+              ungradedParts += found.missing;
+            }
+          }
+          continue;
+        }
+        slots += 1;
+        if (found?.value === null) {
+          if (isPerson(check)) {
+            if (!skipped(check)) {
+              forPerson.set(check.name, (forPerson.get(check.name) ?? 0) + 1);
+            }
+          } else if (counted) {
+            ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
+            if (!toImport(found.trial)) {
+              ungraded += 1;
+            }
+          }
+        } else if (found !== null) {
+          values.push(found.value);
+        }
+      }
+      return {
+        variant: variant.name,
+        ...rates(values, slots, scaleOf(check)),
+        ...(slotsLeftOut === 0 ? {} : { slotsLeftOut }),
+      };
+    }),
+  }));
   const LABELS = "ABCDEFGHI";
   const picks = config.checks
     .filter((check): check is PersonCheck => isPerson(check) && check.test.answer === "pick")
@@ -779,7 +784,8 @@ export function makeReport(config: Config, store: Store | null): Report {
   // A judge against its second judge, on each sampled item of a finished trial MoLabel ran. The
   // two judges answer the same items, so their verdicts pair up in order; trials sharing an
   // output share both verdicts, so each item is counted once.
-  const secondJudges = config.checks.filter(isJudge).flatMap((first) => {
+  const agreementTrials = config.secondJudges.size ? gradedTrials(config, trials, discarded) : [];
+  const secondJudges = config.primaryChecks.filter(isJudge).flatMap((first) => {
     const second = config.checks.find((entry) => entry.name === first.test.agreesWith);
     if (second === undefined || !isJudge(second)) {
       return [];
@@ -795,20 +801,16 @@ export function makeReport(config: Config, store: Store | null): Report {
       notApplicable: 0,
       pending: 0,
     };
-    for (const trial of finished.values()) {
-      const testCase = cases.get(trial.record.case);
-      if (testCase === undefined || trial.record.source !== undefined) {
-        continue;
-      }
+    for (const { trial, case: testCase } of agreementTrials) {
       const ones = wantedVerdicts(first, trial, testCase);
       const twos = wantedVerdicts(second, trial, testCase);
       ones.forEach((one, index) => {
         const two = twos[index];
         const identity = itemIdentity(one);
-        if (two === undefined || seen.has(identity) || !inSample(identity, first.test.sample)) {
+        if (two === undefined || seen.has(one.key) || !inSample(identity, first.test.sample)) {
           return;
         }
-        seen.add(identity);
+        seen.add(one.key);
         tally.sampled += 1;
         const a = verdicts.get(one.key)?.record.value.type;
         const b = verdicts.get(two.key)?.record.value.type;
@@ -1094,7 +1096,7 @@ export function makeReport(config: Config, store: Store | null): Report {
     toRecord,
     checks,
     picks,
-    secondJudges,
+    ...(secondJudges.length ? { secondJudges } : {}),
     agreement,
     measurements,
   };
@@ -1365,7 +1367,7 @@ export function reportText(
       );
     }
   }
-  for (const entry of report.secondJudges) {
+  for (const entry of report.secondJudges ?? []) {
     lines.push(
       "",
       `Judge ${entry.first} against second judge ${entry.second}, on ${entry.sampled} sampled items (${percent(entry.sample)} of items); it gates nothing`,

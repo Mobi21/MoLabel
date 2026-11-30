@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { EXIT_OK, EXIT_USAGE, runCli } from "./cli.ts";
+import { KNOWN_TEXT, markerScript, reply } from "./judge.test-data.ts";
 import { projectWorktrees, WORKTREES_ENV } from "./worktrees.ts";
 
 // Every worktree these tests make goes here, never to the user's cache.
@@ -205,5 +206,35 @@ test("a folder in inputs keeps the cases file under it, so a clean checkout matc
     const compared = await runCli(["compare", "HEAD", "--json"], { cwd: project });
     assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
     assert.equal(JSON.parse(compared.stdout).identical, true);
+  });
+});
+
+test("compare decides primary claims when the second judge hits its limit", async () => {
+  await withCommitted(async (_box, project) => {
+    const judged = (name: string, route: string) =>
+      `[checks.${name}]\nby="judge"\nstage="answer"\nroute="${route}"\nquestion="${name}?"\nknown="known.jsonl"\n`;
+    const config =
+      CONFIG +
+      '\n[routes.one]\ntype="fake"\nscript="one.json"\n[routes.two]\ntype="fake"\nscript="two.json"\n' +
+      judged("first", "one") +
+      'agrees_with="second"\n' +
+      judged("second", "two");
+    writeFileSync(join(project, "molabel.toml"), config);
+    writeFileSync(join(project, "known.jsonl"), KNOWN_TEXT);
+    writeFileSync(join(project, "one.json"), JSON.stringify(markerScript({ text: reply("yes") })));
+    writeFileSync(
+      join(project, "two.json"),
+      JSON.stringify(markerScript({ limit: "secondary budget" })),
+    );
+    writeFileSync(join(project, "agent.mjs"), `${AGENT}\n`);
+    assert.equal((await runCli(["calibrate"], { cwd: project })).exitCode, 0);
+    const run = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    assert.equal(run.exitCode, 0, run.stderr);
+    const result = JSON.parse(run.stdout);
+    assert.deepEqual(
+      result.report.claims.list.map((entry: { name: string }) => entry.name),
+      ["ok", "first"],
+    );
+    assert.equal(result.grade.secondJudgeLimits[0].check, "second");
   });
 });

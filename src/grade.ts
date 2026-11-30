@@ -136,18 +136,18 @@ function withSource(check: Check, testCase: Case, context: Hash | null): Hash | 
   return hashJson({ context, source: "hash" in source ? source.hash : { missing: source.error } });
 }
 
-/**
- * Whether an item is in a second judge's sample: the first 8 hex digits of the SHA-256 of
- * "molabel sample " and the item's identity, read as a number and divided by 2^32, fall below
- * `share`. The answer depends on the item alone, so a rerun, a resume or an added case never
- * changes it, and a smaller share's sample lies inside a larger one's.
- */
 /** A second judge's share: the sample its first judge sets. */
 export function sampleOf(config: Pick<Config, "checks" | "secondJudges">, second: Check): number {
   const first = config.checks.find((entry) => entry.name === config.secondJudges.get(second.name));
   return first?.test.type === "judge" ? first.test.sample : 1;
 }
 
+/**
+ * Whether an item is in a second judge's sample: the first 8 hex digits of the SHA-256 of
+ * "molabel sample " and the item's identity, read as a number and divided by 2^32, fall below
+ * `share`. The answer depends on the item alone, so a rerun, a resume or an added case never
+ * changes it, and a smaller share's sample lies inside a larger one's.
+ */
 export function inSample(identity: string, share: number): boolean {
   if (share >= 1) {
     return true;
@@ -161,8 +161,13 @@ export function inSample(identity: string, share: number): boolean {
  * the context, the part and the stage, without the check or the grader.
  */
 export function itemIdentity(wanted: Wanted): string {
-  const { outputs, context, part, stage } = wanted.verdict;
-  return hashJson({ outputs: [...outputs], context, part: part ?? null, stage: stage ?? null });
+  const { check, case: testCase, output, part } = wanted;
+  return hashJson({
+    output,
+    context: withSource(check, testCase, check.test.key ? testCase.record.key : null),
+    part: part === null ? null : { id: part.id, data: part.data },
+    stage: check.stage,
+  });
 }
 
 /**
@@ -614,7 +619,8 @@ export interface GradeSummary {
     readonly status: string;
     readonly refused: boolean;
   }[];
-  /** Set when a route reported a usage limit and grading stopped. The same command resumes. */
+  readonly secondJudgeLimits?: readonly { readonly check: string; readonly message: string }[];
+  /** A primary usage limit pauses grading. Each limited second judge can resume separately. */
   readonly limit: { readonly check: string; readonly message: string } | null;
   /** What this call's judge calls used. A total counts only the calls that reported it. */
   readonly usage: UsageTotals;
@@ -926,52 +932,65 @@ export async function grade(
   }
   const spent: UsageRecord[] = [];
   let limit: GradeSummary["limit"] = null;
-  let nextBatch = 0;
-  const judgeWorker = async (): Promise<void> => {
-    for (let batch = batches[nextBatch++]; batch !== undefined; batch = batches[nextBatch++]) {
-      if (stop?.aborted || limit !== null) {
-        return;
-      }
-      const result = await askJudge(
-        batch.check,
-        batch.items.map((entry) => entry.item),
-        routes,
-        stop,
-      );
-      if (result.kind === "stopped") {
-        return;
-      }
-      const cases = [...new Set(batch.items.map((entry) => entry.wanted.case.key))];
-      const usage = result.usage.map((call) => ({ ...call, split: config.split, cases }));
-      spent.push(...result.usage);
-      if (result.kind === "limit") {
-        // Items answered before the limit are stored; the rest wait for the next grade.
-        const answered = batch.items.flatMap((entry, index): VerdictRecord[] => {
-          const found = result.verdicts?.[index];
-          return found == null
-            ? []
-            : [{ ...entry.wanted.verdict, value: found.value, note: found.note }];
+  const secondJudgeLimits = new Map<string, { check: string; message: string }>();
+  const runBatches = async (queue: typeof batches) => {
+    let nextBatch = 0;
+    const judgeWorker = async (): Promise<void> => {
+      for (let batch = queue[nextBatch++]; batch !== undefined; batch = queue[nextBatch++]) {
+        if (stop?.aborted || limit !== null) {
+          return;
+        }
+        if (secondJudgeLimits.has(batch.check.name)) continue;
+        const result = await askJudge(
+          batch.check,
+          batch.items.map((entry) => entry.item),
+          routes,
+          stop,
+        );
+        if (result.kind === "stopped") {
+          return;
+        }
+        const cases = [...new Set(batch.items.map((entry) => entry.wanted.case.key))];
+        const usage = result.usage.map((call) => ({ ...call, split: config.split, cases }));
+        spent.push(...result.usage);
+        if (result.kind === "limit") {
+          // Items answered before the limit are stored; the rest wait for the next grade.
+          const answered = batch.items.flatMap((entry, index): VerdictRecord[] => {
+            const found = result.verdicts?.[index];
+            return found == null
+              ? []
+              : [{ ...entry.wanted.verdict, value: found.value, note: found.note }];
+          });
+          store.commit({ records: [...answered, ...usage] });
+          tally(answered);
+          const hit = { check: batch.check.name, message: result.message };
+          if (config.secondJudges.has(hit.check)) {
+            secondJudgeLimits.set(hit.check, hit);
+            continue;
+          }
+          limit ??= hit;
+          return;
+        }
+        const verdicts = batch.items.map((entry, index): VerdictRecord => {
+          const found = result.verdicts[index];
+          return {
+            ...entry.wanted.verdict,
+            value: found?.value ?? unknown("the judge gave no verdict"),
+            note: found?.note ?? null,
+          };
         });
-        store.commit({ records: [...answered, ...usage] });
-        tally(answered);
-        limit ??= { check: batch.check.name, message: result.message };
-        return;
+        store.commit({ records: [...verdicts, ...usage] });
+        tally(verdicts);
       }
-      const verdicts = batch.items.map((entry, index): VerdictRecord => {
-        const found = result.verdicts[index];
-        return {
-          ...entry.wanted.verdict,
-          value: found?.value ?? unknown("the judge gave no verdict"),
-          note: found?.note ?? null,
-        };
-      });
-      store.commit({ records: [...verdicts, ...usage] });
-      tally(verdicts);
-    }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(config.concurrency, queue.length) }, judgeWorker),
+    );
   };
-  await Promise.all(
-    Array.from({ length: Math.min(config.concurrency, batches.length) }, judgeWorker),
-  );
+  await runBatches(batches.filter((batch) => !config.secondJudges.has(batch.check.name)));
+  if (limit === null && !stop?.aborted) {
+    await runBatches(batches.filter((batch) => config.secondJudges.has(batch.check.name)));
+  }
   return {
     graded: counts.yes + counts.no + counts.unknown + counts.score + counts.na,
     yes: counts.yes,
@@ -985,6 +1004,7 @@ export async function grade(
     problems,
     judges,
     limit,
+    ...(secondJudgeLimits.size ? { secondJudgeLimits: [...secondJudgeLimits.values()] } : {}),
     usage: usageTotals(spent),
   };
 }

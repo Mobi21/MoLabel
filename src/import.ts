@@ -289,7 +289,7 @@ export function importVerdicts(
 
   // Nothing grades an imported trial but its import, so each must have every verdict asked of it.
   for (const slot of slots.values()) {
-    for (const check of config.checks) {
+    for (const check of config.primaryChecks) {
       if (!checkApplies(check, slot.case)) {
         continue;
       }

@@ -313,6 +313,8 @@ export interface Config {
   readonly variants: readonly Variant[];
   readonly cases: readonly Case[];
   readonly checks: readonly Check[];
+  /** Checks that own plan slots and can be measured by claims. */
+  readonly primaryChecks: readonly Check[];
   readonly claims: readonly Claim[];
   /** Hash of the claims as read, so comments and table order do not change it. */
   readonly claimsFile: Hash;
@@ -959,6 +961,10 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
       if (reason !== null) {
         fail(at, `${at}: ${reason}`);
       }
+      const owner = secondJudges.get(other.name);
+      if (owner !== undefined) {
+        fail(at, `${at}: second judge ${other.name} already belongs to ${owner}`);
+      }
       secondJudges.set(other.name, check.name);
       continue;
     }
@@ -986,6 +992,7 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
     new Set(variants.map((variant) => variant.name)),
     fail,
   );
+  const primaryChecks = checks.filter((check) => !secondJudges.has(check.name));
   for (const claim of claims.claims) {
     if (secondJudges.has(claim.record.measure)) {
       fail(
@@ -1047,6 +1054,7 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
     splits,
     allCases,
     secondJudges,
+    primaryChecks,
     people,
     mask:
       root.mask === undefined
@@ -1056,7 +1064,7 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
       run,
       stages,
       cases: cases.map((entry) => entry.key).sort(),
-      checks: checks.map((check) => check.key).sort(),
+      checks: primaryChecks.map((check) => check.key).sort(),
     },
   };
 }

@@ -254,3 +254,161 @@ test("agreement reads the report's split alone", async () => {
     assert.equal(testSplit.sampled, 4);
   });
 });
+
+async function reportOf(directory: string) {
+  return JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+}
+
+test("adding, editing and removing a second judge preserves the recorded look", async () => {
+  const claim = [
+    "[variants.other]",
+    "n = 1",
+    "[claims.holds]",
+    'text = "holds"',
+    'measure = "good"',
+    'left = "only"',
+    'right = "other"',
+  ];
+  const paired = config({ extra: claim });
+  const single = paired
+    .replace('agrees_with = "second"\n', "")
+    .replace(/\[checks.second\][\s\S]*?(?=\[variants.other\])/, "");
+  await withProject(files(["GOOD"], single), async (directory) => {
+    const original = await graded(directory);
+    for (const text of [paired, paired.replace("Is this answer good?", "Is it good?"), single]) {
+      writeFileSync(join(directory, "molabel.toml"), text);
+      const result = await reportOf(directory);
+      assert.equal(result.plan, original.plan);
+      assert.equal(result.claims.list[0].decision.finals, 1);
+      assert.equal(result.claims.list[0].decision.recorded, true);
+    }
+  });
+});
+
+test("a secondary route limit leaves primary calibration and grading complete", async () => {
+  const standard = config();
+  const start = standard.indexOf("[checks.good]");
+  const next = standard.indexOf("[checks.second]");
+  const reordered =
+    "concurrency = 1\n" +
+    standard.slice(0, start) +
+    standard.slice(next) +
+    "\n" +
+    standard.slice(start, next);
+  const project = files(["GOOD"], reordered);
+  const limited = JSON.stringify({ replies: [{ limit: "secondary budget" }] });
+  project["judge2.json"] = limited;
+  await withProject(project, async (directory) => {
+    const cli = (...args: string[]) => runCli(args, { cwd: directory });
+    await cli("run", "--go");
+    const calibration = await cli("calibrate", "--json");
+    assert.equal(calibration.exitCode, 0);
+    assert.deepEqual(JSON.parse(calibration.stdout).secondJudgeLimits, [
+      { check: "second", message: "secondary budget" },
+    ]);
+    assert.equal(
+      JSON.parse(calibration.stdout).judges.find((row: { check: string }) => row.check === "good")
+        .result.record.passed,
+      true,
+    );
+    writeFileSync(join(directory, "judge2.json"), JSON.stringify(SECOND));
+    await cli("calibrate");
+    writeFileSync(join(directory, "judge2.json"), limited);
+    const grade = await cli("grade", "--json");
+    assert.equal(grade.exitCode, 0);
+    assert.equal(JSON.parse(grade.stdout).secondJudgeLimits[0].check, "second");
+    assert.equal((await reportOf(directory)).unfinished.ungraded, 0);
+    writeFileSync(join(directory, "judge2.json"), JSON.stringify(SECOND));
+    await cli("grade");
+    assert.equal((await reportOf(directory)).secondJudges[0].compared, 1);
+  });
+});
+
+test("an imported trial needs only its primary verdict", async () => {
+  const project = files(["GOOD"]);
+  project["rows.jsonl"] = JSON.stringify({
+    case: "c1",
+    variant: "only",
+    source: "lab",
+    repeat: 1,
+    stage: "answer",
+    check: "good",
+    value: "yes",
+  });
+  await withProject(project, async (directory) => {
+    const imported = await runCli(["import", "rows.jsonl"], { cwd: directory });
+    assert.equal(imported.exitCode, 0, imported.stderr);
+    assert.equal((await reportOf(directory)).secondJudges[0].sampled, 0);
+  });
+});
+
+test("a second judge has only one primary", async () => {
+  const primary = config().slice(
+    config().indexOf("[checks.good]"),
+    config().indexOf("[checks.second]"),
+  );
+  const toml = `${config()}\n${primary.replace("[checks.good]", "[checks.third]")}`;
+  await withProject(files(["GOOD"], toml), async (directory) => {
+    const result = await runCli(["run"], { cwd: directory });
+    assert.match(result.stderr, /checks\.third\.agrees_with.*second.*good/);
+    assert.ok(result.stderr.includes(`:${toml.trimEnd().split("\n").length}:`));
+  });
+});
+
+test("agreement visits only current variants and repeats", async () => {
+  const original = config();
+  const toml = `trials = 2\n${original}\n[variants.other]\nn = 1`;
+  const project = files(["GOOD"], toml);
+  project["agent.mjs"] =
+    'import {writeFileSync} from "node:fs";import {join} from "node:path";writeFileSync(join(process.env.MOLABEL_OUTPUT,"answer"),"GOOD "+process.env.MOLABEL_SETTINGS+process.env.MOLABEL_TRIAL);';
+  await withProject(project, async (directory) => {
+    assert.equal((await graded(directory)).secondJudges[0].sampled, 4);
+    writeFileSync(join(directory, "molabel.toml"), original);
+    assert.equal((await reportOf(directory)).secondJudges[0].sampled, 1);
+  });
+});
+
+test("split and primary question do not reshuffle displayed items", async () => {
+  const inputs = Array.from({ length: 32 }, (_, i) => `GOOD ${i}`);
+  const toml = config({ sample: 0.5 });
+  const project = files(inputs, toml);
+  project["cases.jsonl"] +=
+    "\n" +
+    casesText(inputs)
+      .split("\n")
+      .map((row, i) => JSON.stringify({ ...JSON.parse(row), id: `test${i}`, split: "test" }))
+      .join("\n");
+  await withProject(project, async (directory) => {
+    await graded(directory);
+    const outputs = () => {
+      const store = new Store(join(directory, ".molabel"));
+      try {
+        const check = store.list("check").find((e) => e.record.name === "second")?.key;
+        return store
+          .list("verdict")
+          .filter((e) => e.record.check === check)
+          .map((e) => e.record.outputs[0])
+          .sort();
+      } finally {
+        store.close();
+      }
+    };
+    const practice = outputs();
+    writeFileSync(
+      join(directory, "molabel.toml"),
+      toml.replace("Is this output good?", "Good enough?"),
+    );
+    await runCli(["run", "--go", "--split", "test"], { cwd: directory });
+    await runCli(["grade", "--split", "test"], { cwd: directory });
+    assert.deepEqual(outputs(), [...practice, ...practice].sort());
+  });
+});
+
+test("an unpaired project omits the agreement field from JSON", async () => {
+  await withProject(
+    files(["GOOD"], config().replace('agrees_with = "second"', "")),
+    async (directory) => {
+      assert.equal("secondJudges" in (await reportOf(directory)), false);
+    },
+  );
+});
