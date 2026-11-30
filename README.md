@@ -219,7 +219,7 @@ When another harness already ran and graded your cases, `molabel import <file>` 
 - `part` is the part id, for a check on parts and only then.
 - `value` is `yes`, `no`, `unknown`, `na` or a number from 0 to 1. `reason` is optional: an unknown verdict's reason, or a note.
 - A row naming anything the config lacks, or a value it cannot read, refuses the whole file with its line number, and nothing is stored.
-- Each repeat of a case on a variant that a file names must have every verdict the config's checks ask of it, since nothing else grades an imported trial. Person checks are not imported.
+- Each repeat of a case on a variant that a file names must have every verdict the config's checks ask of it, since nothing else grades an imported trial. A check on a stage the case does not have asks for no row. A person check that applies to a repeat refuses its import, since a person would have nothing to look at, unless `people = "none"`.
 
 Importing a file twice stores nothing the second time. A row that disagrees with what an earlier import stored is refused with its line, never overwritten.
 
