@@ -202,6 +202,7 @@ test("the run command sees one case's input and nothing of keys, parts, contexts
     assert.equal(seen.length, 16);
     for (const text of seen) {
       const parsed = JSON.parse(text);
+      assert.deepEqual(parsed.listing.sort(), ["input", "output"]);
       assert.match(parsed.input, /^INPUT-OF-practice-\d$/);
       const rest = JSON.stringify({ argv: parsed.argv, env: parsed.env, listing: parsed.listing });
       for (const marker of ["KEY-SECRET", "PART-SECRET", "CONTEXT-SECRET", "INPUT-OF-"]) {
