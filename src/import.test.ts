@@ -347,3 +347,174 @@ test("an import-only store with parts, scores and na reaches final claims with n
     assert.equal(JSON.stringify(graded).includes("never asked"), false);
   });
 });
+
+/** Eight cases, each its own family and group, on two variants, with the checks `extra` adds. */
+function smallProject(options: {
+  readonly checks: readonly string[];
+  readonly trials?: number;
+  readonly stages?: string;
+  readonly run?: string;
+  readonly cases?: (index: number) => object;
+}): Record<string, string> {
+  return {
+    "molabel.toml": smallConfig(options),
+    "cases.jsonl": Array.from({ length: 8 }, (_, index) =>
+      JSON.stringify({
+        id: `c${index}`,
+        input: `input ${index}`,
+        family: `f${index}`,
+        group: `g${index}`,
+        ...(options.cases?.(index) ?? {}),
+      }),
+    ).join("\n"),
+    "agent.mjs": `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+for (const stage of JSON.parse(process.env.MOLABEL_STAGES)) {
+  writeFileSync(join(process.env.MOLABEL_OUTPUT, stage), "x");
+}
+`,
+    "judge.json": JSON.stringify({ replies: [{ text: "{}" }] }),
+    "known.jsonl": '{"output": "x", "answer": "yes"}\n',
+  };
+}
+
+function smallConfig(options: Parameters<typeof smallProject>[0]): string {
+  return [
+    `run = ${options.run ?? JSON.stringify([process.execPath, "{project}/agent.mjs"])}`,
+    'cases = "cases.jsonl"',
+    `stages = ${options.stages ?? '["answer"]'}`,
+    `trials = ${options.trials ?? 1}`,
+    "[variants.agent]",
+    "x = 1",
+    "[variants.plain]",
+    "x = 2",
+    "[routes.judge]",
+    'type = "fake"',
+    'script = "judge.json"',
+    ...options.checks,
+  ].join("\n");
+}
+
+const COMMAND = (name: string, stage = "answer") => [
+  `[checks.${name}]`,
+  `stage = "${stage}"`,
+  'type = "command"',
+  `command = ${JSON.stringify([process.execPath, "{project}/never.mjs"])}`,
+];
+
+function rowsFor(checks: readonly { name: string; stage?: string }[], repeat = 1, cases = 8) {
+  const rows: object[] = [];
+  for (let index = 0; index < cases; index += 1) {
+    for (const variant of ["agent", "plain"]) {
+      for (const check of checks) {
+        rows.push({
+          source: "lab",
+          case: `c${index}`,
+          variant,
+          repeat,
+          stage: check.stage ?? "answer",
+          check: check.name,
+          value: variant === "agent" ? "yes" : "no",
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+test("a case whose input changed is a new trial that reads no verdict imported for the old one", async () => {
+  const files = smallProject({ checks: [...COMMAND("first"), ...COMMAND("second")] });
+  await withProject(files, async (directory) => {
+    writeFileSync(
+      join(directory, "both.jsonl"),
+      lines(rowsFor([{ name: "first" }, { name: "second" }])),
+    );
+    assert.equal((await runCli(["import", "both.jsonl"], { cwd: directory })).exitCode, EXIT_OK);
+    const changed = (files["cases.jsonl"] as string).replaceAll('"input ', '"changed input ');
+    writeFileSync(join(directory, "cases.jsonl"), changed);
+    const before = recordCount(directory);
+    writeFileSync(join(directory, "second.jsonl"), lines(rowsFor([{ name: "second" }])));
+    const result = await runCli(["import", "second.jsonl"], { cwd: directory });
+    assert.equal(result.exitCode, EXIT_CONFIG, result.stdout);
+    assert.match(
+      result.stderr,
+      /:1: starts agent on case c0, repeat 1, but no row gives check first/,
+    );
+    assert.equal(recordCount(directory), before);
+  });
+});
+
+test("a judge is exempt only for current slots an import covers", async () => {
+  const judged = [
+    "[checks.judged]",
+    'by = "judge"',
+    'stage = "answer"',
+    'route = "judge"',
+    'question = "Is it good?"',
+    'known = "known.jsonl"',
+  ];
+  const files = smallProject({ checks: judged, trials: 2 });
+  await withProject(files, async (directory) => {
+    writeFileSync(join(directory, "rows.jsonl"), lines(rowsFor([{ name: "judged" }], 2)));
+    assert.equal((await runCli(["import", "rows.jsonl"], { cwd: directory })).exitCode, EXIT_OK);
+    writeFileSync(join(directory, "molabel.toml"), smallConfig({ checks: judged, trials: 1 }));
+    await runCli(["run", "--go"], { cwd: directory });
+    await runCli(["grade"], { cwd: directory });
+    const store = new Store(join(directory, ".molabel"));
+    const calls = store.count("usage");
+    store.close();
+    assert.equal(calls, 0, "the unchecked judge was asked");
+    const status = (await runCli(["status"], { cwd: directory })).stdout;
+    assert.match(status, /The judge of check judged has not passed its check yet/);
+  });
+});
+
+test("a trial run under other evaluation settings does not stop the same file importing again", async () => {
+  const files = smallProject({ checks: COMMAND("first") });
+  await withProject(files, async (directory) => {
+    writeFileSync(join(directory, "rows.jsonl"), lines(rowsFor([{ name: "first" }])));
+    assert.equal((await runCli(["import", "rows.jsonl"], { cwd: directory })).exitCode, EXIT_OK);
+    const other = JSON.stringify([process.execPath, "{project}/agent.mjs", "other"]);
+    writeFileSync(
+      join(directory, "molabel.toml"),
+      smallConfig({ checks: COMMAND("first"), run: other }),
+    );
+    await runCli(["run", "--go"], { cwd: directory });
+    writeFileSync(join(directory, "molabel.toml"), files["molabel.toml"] as string);
+    const again = await runCli(["import", "rows.jsonl", "--json"], { cwd: directory });
+    assert.equal(again.exitCode, EXIT_OK, again.stderr);
+    assert.deepEqual(JSON.parse(again.stdout).stored, { trials: 0, verdicts: 0 });
+  });
+});
+
+test("an import needs rows only for checks that apply to the case", async () => {
+  const files = smallProject({
+    checks: [...COMMAND("first"), ...COMMAND("spend", "usage")],
+    stages: '["answer", "usage"]',
+    cases: (index) => (index === 0 ? { stages: ["answer"] } : {}),
+  });
+  await withProject(files, async (directory) => {
+    const rows = rowsFor([{ name: "first" }, { name: "spend", stage: "usage" }]).filter(
+      (row) =>
+        !((row as { case: string }).case === "c0" && (row as { check: string }).check === "spend"),
+    );
+    writeFileSync(join(directory, "rows.jsonl"), lines(rows));
+    const result = await runCli(["import", "rows.jsonl"], { cwd: directory });
+    assert.equal(result.exitCode, EXIT_OK, result.stderr);
+  });
+});
+
+test("an import is refused for a slot a person check needs, since a person has nothing to look at", async () => {
+  const person = ["[checks.fine]", 'by = "person"', 'stage = "answer"', 'question = "Is it fine?"'];
+  const files = smallProject({ checks: [...COMMAND("first"), ...person] });
+  await withProject(files, async (directory) => {
+    writeFileSync(join(directory, "rows.jsonl"), lines(rowsFor([{ name: "first" }])));
+    const result = await runCli(["import", "rows.jsonl"], { cwd: directory });
+    assert.equal(result.exitCode, EXIT_CONFIG, result.stdout);
+    assert.match(
+      result.stderr,
+      /:1: starts agent on case c0, repeat 1, which person check fine needs a person to answer/,
+    );
+    assert.equal(recordCount(directory), 0);
+  });
+});

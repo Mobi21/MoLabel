@@ -1,4 +1,4 @@
-import type { Case, Check, Config, Variant } from "./config.ts";
+import { type Case, type Check, type Config, checkApplies, type Variant } from "./config.ts";
 import { importedGrader, type Wanted, wantedVerdicts } from "./grade.ts";
 import { isPerson } from "./person.ts";
 import { discardedTrials, makePlan, trialSlot } from "./plan.ts";
@@ -103,8 +103,13 @@ export function importVerdicts(
   const evaluation = evaluationHash(config.evaluation);
   const discarded = discardedTrials(store);
   const storedTrials = store.list("trial").filter((entry) => !discarded.has(entry.key));
+  // A slot is a variant's repeat of a case under one trial evaluation, as for a run trial: a
+  // trial run under other evaluation settings does not hold the slot.
   const bySlot = new Map<string, TrialRecord[]>();
   for (const entry of storedTrials) {
+    if (entry.record.evaluation !== evaluation) {
+      continue;
+    }
     const key = trialSlot(entry.record.variant, entry.record.case, entry.record.n);
     bySlot.set(key, [...(bySlot.get(key) ?? []), entry.record]);
   }
@@ -263,8 +268,18 @@ export function importVerdicts(
   // Nothing grades an imported trial but its import, so each must have every verdict asked of it.
   for (const slot of slots.values()) {
     for (const check of config.checks) {
-      if (isPerson(check)) {
+      if (!checkApplies(check, slot.case)) {
         continue;
+      }
+      if (isPerson(check)) {
+        if (config.people === "none") {
+          continue;
+        }
+        // A person would have nothing to look at: an imported trial holds no output.
+        fail(
+          slot.line,
+          `starts ${slot.variant.name} on case ${slot.case.record.id}, repeat ${slot.n}, which person check ${check.name} needs a person to answer; an imported trial holds no output to show, so a project with a person check on a case cannot import it`,
+        );
       }
       for (const wanted of wantedOf(check, slot)) {
         if (!verdicts.has(wanted.key) && !before.has(wanted.key)) {
@@ -281,7 +296,13 @@ export function importVerdicts(
     ...storedTrials.map((entry) => entry.record),
     ...[...slots.values()].map((slot) => slot.trial),
   ];
-  const plans = [false, true].map((heldOut) => makePlan(config, allTrials, { heldOut, discarded }));
+  // What run --go stores when it starts: the cases, variants and claims, and the plan with its
+  // run record. Import has no --held-out flag, so it also saves the plan with held-out cases
+  // when the file fills a held-out case, which `report --held-out` reads.
+  const heldOut = [...slots.values()].some((slot) => slot.case.record.heldOut);
+  const plans = (heldOut ? [false, true] : [false]).map((withHeldOut) =>
+    makePlan(config, allTrials, { heldOut: withHeldOut, discarded }),
+  );
   const contents: string[] = [];
   for (const entry of config.cases) {
     contents.push(entry.input);
@@ -295,7 +316,8 @@ export function importVerdicts(
     ...config.cases.map((entry) => entry.record),
     ...config.variants.map((variant) => variant.record),
     ...config.claims.map((claim) => claim.record),
-    ...config.checks.flatMap((check) => [check.record, check.grader]),
+    // The check records the imported verdicts name; their graders are the imported ones below.
+    ...config.checks.map((check) => check.record),
   ];
   for (const plan of plans) {
     records.push(plan.record, {
@@ -347,7 +369,9 @@ function makeSlot(
       kind: "output",
       content: hashText(text),
       parent: null,
-      locator: `imported ${variant.name} ${testCase.record.id} ${n} ${stage}`,
+      // Keys, not names: a case with a changed input, or a variant with changed settings, is a
+      // new trial with new outputs, so it never reads verdicts imported for the old one.
+      locator: `imported ${variant.key} ${testCase.key} ${n} ${evaluation} ${stage}`,
     };
     return { stage, record, text };
   });

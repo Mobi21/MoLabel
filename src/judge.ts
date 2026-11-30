@@ -4,6 +4,7 @@ import { type JudgeItem, judgePrompt, readJudgeReply } from "./judge-prompt.ts";
 import {
   type CalibrationRecord,
   canonicalJson,
+  evaluationHash,
   type Hash,
   hashText,
   type Json,
@@ -31,20 +32,27 @@ export interface JudgeCheck extends Check {
  * for. Those are the cases a plan includes, held-out ones only when `heldOut` is set, and any
  * held-out case that already has a trial, since `grade` grades every finished trial. A judge
  * whose check applies to none of them is never asked, so it needs no check. A judge is never
- * asked about an imported trial either, so a case whose every slot on every variant is
- * imported is not askable. Report, status, grade and calibrate all decide with this one rule.
+ * asked about an imported trial either, so a case is not askable when every slot the config
+ * gives it now, each variant's repeats 1 to `trials` under the current trial evaluation, holds
+ * an imported trial. A slot MoLabel would run is askable, whatever was imported elsewhere. Report, status, grade and calibrate all decide with this one rule.
  */
 export function judgeNeeded(
   check: Check,
-  config: Pick<Config, "cases"> & Partial<Pick<Config, "variants" | "trials">>,
-  trials: readonly Pick<TrialRecord, "case" | "variant" | "n" | "source">[],
+  config: Pick<Config, "cases"> & Partial<Pick<Config, "variants" | "trials" | "evaluation">>,
+  trials: readonly Pick<TrialRecord, "case" | "variant" | "n" | "source" | "evaluation">[],
   heldOut: boolean,
 ): boolean {
   const ran = new Set(trials.map((trial) => trial.case));
   const variants = new Set((config.variants ?? []).map((variant) => variant.key));
+  const current = config.evaluation === undefined ? null : evaluationHash(config.evaluation);
   const imported = new Map<Hash, Set<string>>();
   for (const trial of trials) {
-    if (trial.source !== undefined && variants.has(trial.variant)) {
+    if (
+      trial.source !== undefined &&
+      variants.has(trial.variant) &&
+      trial.n <= (config.trials ?? 1) &&
+      trial.evaluation === current
+    ) {
       const slots = imported.get(trial.case) ?? new Set<string>();
       slots.add(`${trial.variant} ${trial.n}`);
       imported.set(trial.case, slots);
