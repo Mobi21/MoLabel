@@ -50,7 +50,11 @@ export interface VariantRecord {
   readonly tree: Hash | null;
 }
 
-/** Something the system produced. With a parent and a locator it is a part of another output. */
+/**
+ * Something the system produced. With a parent and a locator it is a part of another output.
+ * An imported trial's output has no parent: its content says MoLabel holds no output, and its
+ * locator names the variant, case, repeat and stage it stands in for.
+ */
 export interface OutputRecord {
   readonly v: number;
   readonly kind: "output";
@@ -83,6 +87,12 @@ export interface TrialRecord {
   readonly evaluation: Hash;
   /** Why the trial is partial or failed. */
   readonly reason: string | null;
+  /**
+   * For a trial `molabel import` stored: the source its verdicts were graded in. MoLabel ran
+   * nothing for it, so its outputs hold a line saying so, not what the system wrote. Absent on
+   * every trial MoLabel ran, and then left out of the key.
+   */
+  readonly source?: string;
 }
 
 export type CheckBy = "code" | "judge" | "person";
@@ -417,14 +427,16 @@ function identityOf(record: AnyRecord): Json {
       return { settings: record.settings, tree: record.tree };
     case "output":
       return { content: record.content, parent: record.parent, locator: record.locator };
-    case "trial":
-      return {
+    case "trial": {
+      const trial = {
         variant: record.variant,
         case: record.case,
         n: record.n,
         attempt: record.attempt,
         evaluation: record.evaluation,
       };
+      return record.source === undefined ? trial : { ...trial, source: record.source };
+    }
     case "check":
       return {
         name: record.name,

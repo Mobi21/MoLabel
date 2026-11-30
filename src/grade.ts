@@ -26,6 +26,7 @@ import { discardedTrials, finishedTrials } from "./plan.ts";
 import {
   canonicalJson,
   evaluationHash,
+  type GraderRecord,
   type Hash,
   hashJson,
   type Json,
@@ -59,6 +60,19 @@ export interface Wanted {
  * the same key share the verdict, since a code check's answer depends on nothing else. A
  * trial that did not write the stage gets a verdict of its own, with the trial as context.
  */
+/**
+ * The grader of the verdicts `molabel import` stores from one source: named for the source,
+ * so they are never taken for MoLabel's own grading of the same check.
+ */
+export function importedGrader(source: string, check: Check): GraderRecord {
+  return { v: RECORD_VERSION, kind: "grader", by: check.record.by, identity: { imported: source } };
+}
+
+/** The key of the grader whose verdicts a trial reads: its source's for an imported trial. */
+export function graderOf(check: Check, trial: TrialRecord): Hash {
+  return trial.source === undefined ? check.graderKey : keyOf(importedGrader(trial.source, check));
+}
+
 export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Case): Wanted {
   const output = trial.record.stages.find((stage) => stage.name === check.stage)?.output ?? null;
   const verdict: Omit<VerdictRecord, "value"> = {
@@ -67,7 +81,7 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
     check: check.key,
     outputs: output === null ? [] : [output],
     context: output === null ? trial.key : check.test.key ? testCase.record.key : null,
-    grader: check.graderKey,
+    grader: graderOf(check, trial.record),
     note: null,
   };
   const key = keyOf({ ...verdict, value: { type: "yes" } });
@@ -601,7 +615,13 @@ export function gradedTrials(
   ).values()) {
     const testCase = cases.get(entry.record.case);
     const variant = variants.get(entry.record.variant);
-    if (testCase !== undefined && variant !== undefined && entry.record.n <= config.trials) {
+    // An imported trial is graded only by its import: its outputs are not what the system wrote.
+    if (
+      testCase !== undefined &&
+      variant !== undefined &&
+      entry.record.n <= config.trials &&
+      entry.record.source === undefined
+    ) {
       found.push({ trial: entry, case: testCase, variant });
     }
   }

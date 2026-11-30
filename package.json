@@ -45,7 +45,9 @@
     "check:score": "node scripts/score-test.mjs",
     "check:stages": "node scripts/stages-test.mjs",
     "perf:parts": "node scripts/perf-parts.mjs",
-    "check:parts": "node scripts/parts-test.mjs"
+    "check:parts": "node scripts/parts-test.mjs",
+    "check:import": "node scripts/import-test.mjs",
+    "perf:import": "node scripts/perf-import.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",

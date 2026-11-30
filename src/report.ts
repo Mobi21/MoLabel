@@ -176,6 +176,15 @@ export interface Report {
     /** Slots of person checks that no person has answered. Zero when people = "none". */
     readonly forPerson: number;
   };
+  /**
+   * Trials of this plan that `molabel import` stored rather than ran, per source and variant.
+   * Only when there are some.
+   */
+  readonly imported?: readonly {
+    readonly source: string;
+    readonly variant: string;
+    readonly trials: number;
+  }[];
   /** The plan's trials as `run` counts them. */
   readonly trialCounts: {
     readonly toRun: number;
@@ -844,11 +853,21 @@ export function makeReport(
     (entry) => entry.record.evaluation === plan.evaluation,
   );
   const atRunStart = firstRun?.record.claimsFile ?? null;
+  const imported = new Map<string, { source: string; variant: string; trials: number }>();
+  for (const trial of finished.values()) {
+    const variant = inScope.get(trial.key);
+    if (trial.record.source !== undefined && variant !== undefined) {
+      const at = `${trial.record.source} ${variant}`;
+      const entry = imported.get(at) ?? { source: trial.record.source, variant, trials: 0 };
+      imported.set(at, { ...entry, trials: entry.trials + 1 });
+    }
+  }
   return {
     plan: plan.key,
     planSaved: store?.has("plan", plan.key) ?? false,
     cases: { included: plan.cases.length, heldOutLeftOut: plan.heldOutLeftOut },
     unfinished,
+    ...(imported.size === 0 ? {} : { imported: [...imported.values()] }),
     trialCounts: {
       toRun: plan.trials.toRun,
       toRetry: plan.trials.toRetry,
@@ -1028,6 +1047,11 @@ export function reportText(
   lines.push(
     `Plan ${short(report.plan)}: ${config.variants.length} variants (${names}), ${report.cases.included} cases${heldOut}`,
   );
+  for (const entry of report.imported ?? []) {
+    lines.push(
+      `Imported: ${entry.trials} trials of ${entry.variant} from ${entry.source}, graded there; MoLabel ran none of them.`,
+    );
+  }
   if (report.claims.atRunStart === null) {
     lines.push("No run has started under these evaluation settings. Run molabel run --go.");
   } else if (!report.planSaved) {
