@@ -105,7 +105,7 @@ const NOT_APPLICABLE: VerdictValue = { type: "na" };
 
 /**
  * Splits items into batches of at most `size`, keeping together the items of one group, such
- * as the parts of one output: a batch holds whole groups, and a group is split only when it
+ * as the parts of one slot: a batch holds whole groups, and a group is split only when it
  * alone has more items than `size`. Items keep their order.
  */
 export function keepTogether<T>(
@@ -795,7 +795,11 @@ export async function grade(
   // stops new batches; what was answered is stored, and the limited batch is left ungraded.
   const batches: { check: JudgeCheck; items: { wanted: Wanted; item: JudgeItem }[] }[] = [];
   for (const { check, items } of judged.values()) {
-    for (const batch of keepTogether(items, check.test.batch, (entry) => entry.wanted.output)) {
+    for (const batch of keepTogether(
+      items,
+      check.test.batch,
+      (entry) => `${entry.wanted.case.key} ${entry.wanted.output}`,
+    )) {
       batches.push({ check, items: batch });
     }
   }

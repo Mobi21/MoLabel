@@ -328,7 +328,7 @@ test("known-answer items must match the check: a part each for a parts judge, no
   }
 });
 
-test("batches keep one output's parts together", () => {
+test("batches keep one slot's parts together", () => {
   // Two outputs of two parts with a batch of three: one call each, never three parts across two.
   assert.deepEqual(
     keepTogether(["a1", "a2", "b1", "b2"], 3, (item) => item[0]),
@@ -342,4 +342,70 @@ test("batches keep one output's parts together", () => {
     keepTogether(["a1", "b1", "c1", "c2", "c3", "c4"], 3, (item) => item[0]),
     [["a1", "b1"], ["c1", "c2", "c3"], ["c4"]],
   );
+});
+
+test("cases with the same output bytes but other parts are batched apart", async () => {
+  const files = project(
+    [],
+    [
+      "[routes.judge]",
+      'type = "fake"',
+      'script = "judge.json"',
+      "[checks.judged]",
+      'by = "judge"',
+      'stage = "answer"',
+      'route = "judge"',
+      'parts = "points"',
+      "batch = 3",
+      'question = "Does it cover the point?"',
+      'known = "known.jsonl"',
+    ],
+  );
+  // Both cases write {} on both sides, so every output has the same bytes.
+  files["cases.jsonl"] = ["c0", "c1", "c2"]
+    .map((id, index) =>
+      JSON.stringify({
+        id,
+        input: JSON.stringify({ left: {}, right: {} }),
+        parts: { points: [{ id: `${id}a` }, { id: `${id}b` }] },
+        family: id,
+        group: `g${index}`,
+      }),
+    )
+    .join("\n");
+  const all = (answer: string) =>
+    JSON.stringify({
+      verdicts: [1, 2, 3].map((item) => ({ item, answer, reason: "r" })),
+    });
+  files["judge.json"] = JSON.stringify({
+    replies: [{ when: "KNOWN-NO", text: all("no") }, { text: all("yes") }],
+  });
+  files["known.jsonl"] = [..."yyyyyy", ..."nnnnnn"]
+    .map((letter) => (letter === "y" ? "yes" : "no"))
+    .map((answer, index) =>
+      JSON.stringify({
+        output: `KNOWN-${answer.toUpperCase()} ${index}`,
+        answer,
+        part: { id: "k" },
+      }),
+    )
+    .join("\n");
+  await withProject(files, async (directory) => {
+    const calls = () => {
+      const store = new Store(join(directory, ".molabel"));
+      try {
+        return store.count("usage");
+      } finally {
+        store.close();
+      }
+    };
+    await runCli(["run", "--go"], { cwd: directory });
+    const calibrated = await runCli(["calibrate"], { cwd: directory });
+    assert.equal(calibrated.exitCode, 0, calibrated.stdout);
+    const before = calls();
+    await runCli(["grade"], { cwd: directory });
+    // Each case's two parts go in one call: three calls. Grouped by output bytes alone, the six
+    // parts would be one group, split into two calls of three that mix cases.
+    assert.equal(calls() - before, 3);
+  });
 });
