@@ -76,6 +76,11 @@ export function graderOf(check: Check, trial: TrialRecord): Hash {
   return trial.source === undefined ? check.graderKey : keyOf(importedGrader(trial.source, check));
 }
 
+/** Verdicts for equal outputs can be shared only within one split. */
+export function splitContext(split: string | undefined, context: Hash | null): Hash | null {
+  return split === undefined ? context : hashJson({ split, context });
+}
+
 export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Case): Wanted {
   const output = trial.record.stages.find((stage) => stage.name === check.stage)?.output ?? null;
   const verdict: Omit<VerdictRecord, "value"> = {
@@ -84,10 +89,13 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
     check: check.key,
     outputs: output === null ? [] : [output],
     // A trial that did not write the stage gets a verdict of its own.
-    context: withSource(
-      check,
-      testCase,
-      output === null ? trial.key : check.test.key ? testCase.record.key : null,
+    context: splitContext(
+      testCase.record.split,
+      withSource(
+        check,
+        testCase,
+        output === null ? trial.key : check.test.key ? testCase.record.key : null,
+      ),
     ),
     grader: graderOf(check, trial.record),
     note: null,
@@ -712,7 +720,7 @@ export async function grade(
         refused: false,
       };
     }
-    const status = judgeStatus(check, store);
+    const status = judgeStatus(check, store, config.split);
     return { check: check.name, status: statusText(status), refused: status.state !== "passed" };
   });
   const refused = new Set(judges.filter((entry) => entry.refused).map((entry) => entry.check));
@@ -895,6 +903,8 @@ export async function grade(
       if (result.kind === "stopped") {
         return;
       }
+      const cases = [...new Set(batch.items.map((entry) => entry.wanted.case.key))];
+      const usage = result.usage.map((call) => ({ ...call, split: config.split, cases }));
       spent.push(...result.usage);
       if (result.kind === "limit") {
         // Items answered before the limit are stored; the rest wait for the next grade.
@@ -904,7 +914,7 @@ export async function grade(
             ? []
             : [{ ...entry.wanted.verdict, value: found.value, note: found.note }];
         });
-        store.commit({ records: [...answered, ...result.usage] });
+        store.commit({ records: [...answered, ...usage] });
         tally(answered);
         limit ??= { check: batch.check.name, message: result.message };
         return;
@@ -917,7 +927,7 @@ export async function grade(
           note: found?.note ?? null,
         };
       });
-      store.commit({ records: [...verdicts, ...result.usage] });
+      store.commit({ records: [...verdicts, ...usage] });
       tally(verdicts);
     }
   };

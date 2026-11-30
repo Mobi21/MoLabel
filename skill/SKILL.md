@@ -95,4 +95,4 @@ When another harness already graded the cases, write its verdicts as JSON Lines 
 - `molabel doctor`, `molabel calibrate`, `molabel run --go`, `molabel grade`
 - `molabel compare <ref>`, `molabel gate`, `molabel export`
 - `molabel import <file>`
-- `--split <name>` on any of them works on that split; `practice` is the default
+- `run`, `grade`, `report`, `gate`, `status`, `review`, `gold`, `calibrate`, `import`, `export` and `compare` accept `--split <name>`. The default is `practice`.

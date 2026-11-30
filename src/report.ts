@@ -8,7 +8,8 @@ import {
   PRACTICE,
   type Variant,
 } from "./config.ts";
-import { wantedVerdict, wantedVerdicts } from "./grade.ts";
+import { personItemCases } from "./gold.ts";
+import { splitContext, wantedVerdict, wantedVerdicts } from "./grade.ts";
 import { isJudge, judgeNeeded, judgeStatus, statusText } from "./judge.ts";
 import {
   isPerson,
@@ -19,7 +20,7 @@ import {
   pickSlot,
   scaleShare,
 } from "./person.ts";
-import { discardedTrials, finishedTrials, makePlan, trialSlot } from "./plan.ts";
+import { discardedTrials, finishedTrials, makePlan, splitPlans, trialSlot } from "./plan.ts";
 import {
   type DecisionRecord,
   type EvaluationSettings,
@@ -172,7 +173,11 @@ export interface Report {
   readonly split: string;
   readonly cases: { readonly included: number };
   /** Each sealed split and how many times a command opened it. Only when one is declared. */
-  readonly sealed?: readonly { readonly split: string; readonly opened: number }[];
+  readonly sealed?: readonly {
+    readonly split: string;
+    readonly ranOpen?: number;
+    readonly opened: number;
+  }[];
   /** What keeps the plan from being finished: trials to run or retry, and slots to grade. */
   readonly unfinished: {
     readonly trials: number;
@@ -380,19 +385,29 @@ export function evaluationDifference(
 export function sealedSplits(
   config: Pick<Config, "splits">,
   store: Store | null,
-): { split: string; opened: number }[] {
+  trials: readonly Stored<"trial">[],
+): { split: string; ranOpen?: number; opened: number }[] {
   const openings = store?.list("unseal") ?? [];
+  const openTrials = new Map<string, number>();
+  for (const { record } of trials) {
+    if (record.ranOpenOn !== undefined)
+      openTrials.set(record.ranOpenOn, (openTrials.get(record.ranOpenOn) ?? 0) + 1);
+  }
   return [...config.splits]
     .filter(([, access]) => access === "sealed")
     .map(([split]) => ({
       split,
+      ...(openTrials.has(split) ? { ranOpen: openTrials.get(split) as number } : {}),
       opened: openings.filter((entry) => entry.record.split === split).length,
     }));
 }
 
 /** How a sealed split's openings read, in status and the report. */
-export function openedText(entry: { split: string; opened: number }): string {
-  return `sealed split ${entry.split} was opened ${entry.opened} ${entry.opened === 1 ? "time" : "times"}`;
+export function openedText(entry: { split: string; ranOpen?: number; opened: number }): string {
+  const prior = entry.ranOpen
+    ? `. ${entry.ranOpen} ${entry.ranOpen === 1 ? "trial" : "trials"} of sealed split ${entry.split} ran while it was open`
+    : "";
+  return `sealed split ${entry.split} was opened ${entry.opened} ${entry.opened === 1 ? "time" : "times"}${prior}`;
 }
 
 /**
@@ -522,7 +537,11 @@ export function makeReport(config: Config, store: Store | null): Report {
     if (trials.some((entry) => entry === undefined)) {
       return { trial, case: testCase, value: null };
     }
-    const pick = pickSlot(check, trials.map(outputOf), check.test.key ? testCase.record.key : null);
+    const pick = pickSlot(
+      check,
+      trials.map(outputOf),
+      splitContext(testCase.record.split, check.test.key ? testCase.record.key : null),
+    );
     if (pick.identical) {
       const seen = identicalSlots.get(check.name) ?? new Set();
       seen.add(`${slot.case} ${slot.n}`);
@@ -561,7 +580,7 @@ export function makeReport(config: Config, store: Store | null): Report {
           { passed: true, needed: false, status: "judge not needed: its check applies to no case" },
         ];
       }
-      const status = judgeStatus(check, store);
+      const status = judgeStatus(check, store, config.split);
       return [
         check.name,
         { passed: status.state === "passed", needed: true, status: statusText(status) },
@@ -647,7 +666,9 @@ export function makeReport(config: Config, store: Store | null): Report {
       const counts = shown.map(() => 0);
       let same = 0;
       let cannotSay = 0;
-      for (const answer of answersOf(check).values()) {
+      for (const item of store === null ? [] : personItemCases(config, store, check).keys()) {
+        const answer = answersOf(check).get(item);
+        if (answer === undefined) continue;
         if (answer.value.type === "pick" && answer.value.index < counts.length) {
           counts[answer.value.index] = (counts[answer.value.index] ?? 0) + 1;
         } else if (answer.value.type === "same") {
@@ -729,10 +750,13 @@ export function makeReport(config: Config, store: Store | null): Report {
     ...(ungradedParts === 0 ? {} : { ungradedParts }),
   };
 
+  const plans = splitPlans(config, store);
+  const planKeys = new Set(plans.map((entry) => entry.key));
   const settingsOf = (hash: Hash): EvaluationSettings | undefined =>
-    store?.list("plan").find((entry) => evaluationHash(entry.record.evaluation) === hash)?.record
-      .evaluation;
-  const stored = (store?.list("decision") ?? []).map((entry) => entry.record);
+    plans.find((entry) => evaluationHash(entry.record.evaluation) === hash)?.record.evaluation;
+  const stored = (store?.list("decision") ?? [])
+    .map((entry) => entry.record)
+    .filter((record) => planKeys.has(record.plan));
   const toRecord: DecisionRecord[] = [];
   const variantsByName = new Map(config.variants.map((variant) => [variant.name, variant]));
   const claimDecision = (claim: Config["claims"][number]): ClaimDecision => {
@@ -921,7 +945,7 @@ export function makeReport(config: Config, store: Store | null): Report {
   }));
 
   const firstRun = (store?.list("run") ?? []).find(
-    (entry) => entry.record.evaluation === plan.evaluation,
+    (entry) => entry.record.evaluation === plan.evaluation && planKeys.has(entry.record.plan),
   );
   const atRunStart = firstRun?.record.claimsFile ?? null;
   const imported = new Map<string, { source: string; variant: string; trials: number }>();
@@ -933,12 +957,13 @@ export function makeReport(config: Config, store: Store | null): Report {
       imported.set(at, { ...entry, trials: entry.trials + 1 });
     }
   }
+  const sealed = sealedSplits(config, store, trials);
   return {
     plan: plan.key,
     planSaved: store?.has("plan", plan.key) ?? false,
     split: config.split,
     cases: { included: plan.cases.length },
-    ...(sealedSplits(config, store).length === 0 ? {} : { sealed: sealedSplits(config, store) }),
+    ...(sealed.length === 0 ? {} : { sealed }),
     unfinished,
     ...(imported.size === 0 ? {} : { imported: [...imported.values()] }),
     trialCounts: {

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -14,6 +15,7 @@ import {
   type Variant,
 } from "./config.ts";
 import { cachedDoctor, doctor, doctorText, routesToCheck } from "./doctor.ts";
+import { exportLines } from "./export.ts";
 import { goldLines, goldText } from "./gold.ts";
 import { type GradeSummary, grade, usageTotals } from "./grade.ts";
 import { type ImportSummary, importVerdicts } from "./import.ts";
@@ -149,6 +151,10 @@ export interface CliOptions {
   readonly split?: string;
 }
 
+interface CommandOptions extends CliOptions {
+  readonly readConfig: () => Config;
+}
+
 const USAGE = `Usage: molabel [--version] [--help]
        molabel run [--go] [--split <name>] [--json]
        molabel grade [--split <name>] [--json]
@@ -186,7 +192,7 @@ const USAGE = `Usage: molabel [--version] [--help]
                   exits 5 while something blocks
   gate            exit 3 when a claim's final result is worse; --strict also exits 6
                   when a claim's evaluation did not complete
-  export          the store as JSON Lines, or with --markdown the report for a pull
+  export          the selected split as JSON Lines, or with --markdown the report for a pull
                   request; to stdout or to the file --out names
   calibrate       run each judge on its known-answer items; a judge's verdicts count
                   only once it has passed; exits 1 when one fails, 4 at a usage limit
@@ -284,9 +290,8 @@ interface Project {
  * Reads the config and places its variants on the working tree's hash, so the trials stored
  * before an edit to the project's files stop counting.
  */
-function loadProject(project: string, split?: string): Project {
-  const config = loadConfig(project, split);
-  if (config.variants.length === 0) {
+function loadProject(project: string, config: Config, requireVariants = true): Project {
+  if (requireVariants && config.variants.length === 0) {
     throw new LineError(
       CONFIG_FILE,
       null,
@@ -396,11 +401,11 @@ function planText(plan: Plan, ran: RunSummary | null): string {
   return `${lines.join("\n")}\n`;
 }
 
-async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
+async function run(flags: ReadonlySet<string>, options: CommandOptions): Promise<CliResult> {
   const project = options.cwd;
   // Hashed before the lock is taken: any change after this hash, before or during the
   // trials, is caught by the hash after them.
-  const { config, repo, tree, untracked } = loadProject(project, options.split);
+  const { config, repo, tree, untracked } = loadProject(project, options.readConfig());
   // Held from before the stored trials are read until the last trial is committed, so two
   // runs never plan and run the same trial.
   const lock = flags.has("--go") ? takeRunLock(join(project, STORE_DIR)) : null;
@@ -506,10 +511,10 @@ const NOT_NEEDED = "judge not needed: its check applies to no case";
 
 async function calibrateCommand(
   flags: ReadonlySet<string>,
-  options: CliOptions,
+  options: CommandOptions,
 ): Promise<CliResult> {
   const project = options.cwd;
-  const { config } = loadProject(project, options.split);
+  const { config } = loadProject(project, options.readConfig());
   const configured = config.checks.filter(isJudge);
   if (configured.length === 0) {
     return {
@@ -540,8 +545,13 @@ async function calibrateCommand(
           store,
           options.routes ?? defaultRouteMaker,
           options.stop,
+          config.split,
         );
-        results.push({ check: check.name, result, status: statusText(judgeStatus(check, store)) });
+        results.push({
+          check: check.name,
+          result,
+          status: statusText(judgeStatus(check, store, config.split)),
+        });
         if (result.kind === "limit" || result.kind === "stopped") {
           break;
         }
@@ -593,9 +603,12 @@ async function calibrateCommand(
   }
 }
 
-async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Promise<CliResult> {
+async function gradeCommand(
+  flags: ReadonlySet<string>,
+  options: CommandOptions,
+): Promise<CliResult> {
   const project = options.cwd;
-  const { config } = loadProject(project, options.split);
+  const { config } = loadProject(project, options.readConfig());
   // The same lock as run --go, so grading never reads a trial that is half written by a run
   // and two grades never answer the same check twice.
   const lock = takeRunLock(join(project, STORE_DIR));
@@ -610,7 +623,7 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
     const stdout = flags.has("--json")
       ? `${JSON.stringify(summary, null, 2)}\n`
       : gradeText(summary, config);
-    markLimit(project, summary.limit);
+    markLimit(project, config.split, summary.limit);
     if (summary.limit !== null) {
       return { exitCode: EXIT_LIMITED, stdout, stderr: `molabel: ${limitLine(summary.limit)}\n` };
     }
@@ -628,9 +641,13 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
 }
 
 /** Stores an import file's verdicts under the run lock, so no run or grade reads it half done. */
-function importCommand(file: string, flags: ReadonlySet<string>, options: CliOptions): CliResult {
+function importCommand(
+  file: string,
+  flags: ReadonlySet<string>,
+  options: CommandOptions,
+): CliResult {
   const project = options.cwd;
-  const { config } = loadProject(project, options.split);
+  const { config } = loadProject(project, options.readConfig());
   let text: string;
   try {
     text = readFileSync(isAbsolute(file) ? file : join(project, file), "utf8");
@@ -678,8 +695,8 @@ Next: molabel report
  * Keeps the usage limit a grade stopped at for `status`, and clears it when a grade ends
  * without one. A grade stopped by Ctrl+C leaves it as it was.
  */
-function markLimit(project: string, limit: GradeSummary["limit"]): void {
-  const file = join(project, STORE_DIR, LIMIT_FILE);
+function markLimit(project: string, split: string, limit: GradeSummary["limit"]): void {
+  const file = limitFile(project, split);
   if (limit === null) {
     rmSync(file, { force: true });
     return;
@@ -688,9 +705,17 @@ function markLimit(project: string, limit: GradeSummary["limit"]): void {
   writeFileSync(file, `${JSON.stringify(mark)}\n`);
 }
 
-function readLimit(project: string): LimitMark | null {
+function limitFile(project: string, split: string): string {
+  return join(
+    project,
+    STORE_DIR,
+    split === PRACTICE ? LIMIT_FILE : `grade-limit-${Buffer.from(split).toString("hex")}.json`,
+  );
+}
+
+function readLimit(project: string, split: string): LimitMark | null {
   try {
-    return JSON.parse(readFileSync(join(project, STORE_DIR, LIMIT_FILE), "utf8")) as LimitMark;
+    return JSON.parse(readFileSync(limitFile(project, split), "utf8")) as LimitMark;
   } catch {
     return null;
   }
@@ -700,9 +725,9 @@ function readLimit(project: string): LimitMark | null {
  * Writes each person check's settled answers to a gold file. Reads only the store, writes only
  * those files, and writes the same bytes when nothing new was answered.
  */
-function goldCommand(values: ReadonlyMap<string, string>, options: CliOptions): CliResult {
+function goldCommand(values: ReadonlyMap<string, string>, options: CommandOptions): CliResult {
   const project = options.cwd;
-  const { config } = loadProject(project, options.split);
+  const { config } = loadProject(project, options.readConfig());
   const name = values.get("--check");
   const people = config.checks
     .filter(isPerson)
@@ -716,13 +741,18 @@ function goldCommand(values: ReadonlyMap<string, string>, options: CliOptions): 
   if (out !== undefined && people.length > 1) {
     return usageError("--out writes one file; name its check with --check");
   }
+  // Escape capitals and dots so folders stay distinct on case-insensitive filesystems.
+  const folder =
+    config.split === PRACTICE
+      ? ""
+      : `split-${config.split.replace(/[A-Z.]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`;
   const lines: string[] = [];
   withStoredRecords(project, (store) => {
     for (const check of people) {
       const gold = store === null ? [] : goldLines(config, store, check);
       const file =
         out === undefined
-          ? join(project, "gold", `${check.name}.jsonl`)
+          ? join(project, "gold", folder, `${check.name}.jsonl`)
           : isAbsolute(out)
             ? out
             : join(project, out);
@@ -770,10 +800,10 @@ function openBrowser(url: string): void {
 async function reviewCommand(
   values: ReadonlyMap<string, string>,
   flags: ReadonlySet<string>,
-  options: CliOptions,
+  options: CommandOptions,
 ): Promise<CliResult> {
   const project = options.cwd;
-  const { config } = loadProject(project, options.split);
+  const { config } = loadProject(project, options.readConfig());
   const env = options.env ?? process.env;
   const number = (flag: string): number | null | string => {
     const text = values.get(flag);
@@ -866,11 +896,11 @@ function initCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult
  * What stands between the project and a final decision. It only reads: it takes no lock,
  * stores nothing, and asks no model, reading route readiness from doctor's cache.
  */
-function statusCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
+function statusCommand(flags: ReadonlySet<string>, options: CommandOptions): CliResult {
   const project = options.cwd;
   let status: Status;
   try {
-    const { config, tree } = loadProject(project, options.split);
+    const { config, tree } = loadProject(project, options.readConfig());
     const env = options.env ?? process.env;
     status = withStoredRecords(project, (store) =>
       projectStatus({
@@ -878,7 +908,7 @@ function statusCommand(flags: ReadonlySet<string>, options: CliOptions): CliResu
         store,
         report: makeReport(config, store),
         doctor: cachedDoctor(routesToCheck(config.routes, DEFAULT_ROUTES), env),
-        limit: readLimit(project),
+        limit: readLimit(project, config.split),
         hashed: tree !== null,
       }),
     );
@@ -899,8 +929,8 @@ function statusCommand(flags: ReadonlySet<string>, options: CliOptions): CliResu
  * `report`, it stores nothing, and with --strict it also fails, with exit code 6, when a
  * claim's evaluation did not complete.
  */
-function gateCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
-  const { config } = loadProject(options.cwd, options.split);
+function gateCommand(flags: ReadonlySet<string>, options: CommandOptions): CliResult {
+  const { config } = loadProject(options.cwd, options.readConfig());
   const strict = flags.has("--strict");
   const report = withStoredRecords(options.cwd, (store) => makeReport(config, store));
   const result = gate(report, strict);
@@ -921,88 +951,6 @@ function gateCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult
     ? `${JSON.stringify({ strict, ...result }, null, 2)}\n`
     : `${lines.join("\n")}\n`;
   return { exitCode, stdout, stderr: "" };
-}
-
-/** Each stored record on one line, with its kind and key, in the store's order. */
-/**
- * The store's records of one split: every record, except those of another split's cases,
- * which are its case records, its trials, the outputs and verdicts only those trials have,
- * their measurements and discards, and the plans, runs and looks of plans with such cases.
- */
-function exportLines(store: Store | null, split: string): string {
-  if (store === null) {
-    return "";
-  }
-  const all = store.all();
-  const otherCases = new Set(
-    all
-      .filter((entry) => entry.record.kind === "case" && (entry.record.split ?? PRACTICE) !== split)
-      .map((entry) => entry.key),
-  );
-  const trialOf = (entry: (typeof all)[number]) =>
-    entry.record.kind === "trial" ? entry.record : null;
-  const otherTrials = new Set<string>();
-  const keptOutputs = new Set<string>();
-  const otherOutputs = new Set<string>();
-  for (const entry of all) {
-    const trial = trialOf(entry);
-    if (trial === null) {
-      continue;
-    }
-    const outputs = trial.stages.map((stage) => stage.output);
-    if (otherCases.has(trial.case)) {
-      otherTrials.add(entry.key);
-      for (const output of outputs) {
-        otherOutputs.add(output);
-      }
-    } else {
-      for (const output of outputs) {
-        keptOutputs.add(output);
-      }
-    }
-  }
-  const onlyOther = (output: string) => otherOutputs.has(output) && !keptOutputs.has(output);
-  const otherPlans = new Set(
-    all
-      .filter(
-        (entry) =>
-          entry.record.kind === "plan" &&
-          entry.record.slots.some((slot) => otherCases.has(slot.case)),
-      )
-      .map((entry) => entry.key),
-  );
-  const leaves = (entry: (typeof all)[number]): boolean => {
-    const record = entry.record;
-    switch (record.kind) {
-      case "case":
-        return otherCases.has(entry.key);
-      case "trial":
-        return otherTrials.has(entry.key);
-      case "output":
-        return onlyOther(entry.key);
-      case "verdict":
-        return record.outputs.length === 0
-          ? record.context !== null && otherTrials.has(record.context)
-          : record.outputs.every(onlyOther);
-      case "measurement":
-      case "discard":
-        return otherTrials.has(record.trial);
-      case "plan":
-        return otherPlans.has(entry.key);
-      case "run":
-      case "decision":
-        return otherPlans.has(record.plan);
-      default:
-        return false;
-    }
-  };
-  return all
-    .filter((entry) => !leaves(entry))
-    .map(
-      (entry) =>
-        `${JSON.stringify({ kind: entry.record.kind, key: entry.key, record: entry.record })}\n`,
-    )
-    .join("");
 }
 
 /** The report as Markdown for a pull request: each claim's result, then the full report. */
@@ -1027,22 +975,22 @@ function reportMarkdown(report: Report, config: Config): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Writes the store as JSON Lines, or the report as Markdown, to stdout or a file. Only reads. */
+/** Writes the selected split as JSON Lines, or the report as Markdown, to stdout or a file. Only reads. */
 function exportCommand(
   flags: ReadonlySet<string>,
   out: string | null,
-  options: CliOptions,
+  options: CommandOptions,
 ): CliResult {
   let text: string;
   if (flags.has("--markdown")) {
-    const { config } = loadProject(options.cwd, options.split);
+    const { config } = loadProject(options.cwd, options.readConfig());
     text = withStoredRecords(options.cwd, (store) =>
       reportMarkdown(makeReport(config, store), config),
     );
   } else {
-    // Read the config only for its split, so a project without variants can still export.
-    const split = options.split ?? PRACTICE;
-    text = withStoredRecords(options.cwd, (store) => exportLines(store, split));
+    // Compare-only projects may have stored trials without declaring their own variants.
+    const { config } = loadProject(options.cwd, options.readConfig(), false);
+    text = withStoredRecords(options.cwd, (store) => exportLines(store, config));
   }
   if (out === null) {
     return { exitCode: EXIT_OK, stdout: text, stderr: "" };
@@ -1070,8 +1018,8 @@ function regressed(report: Report): boolean {
  * counts it prints are the stored ones. If another molabel holds the lock, the report is
  * printed from what it read and says its final results are not recorded yet.
  */
-function reportCommand(flags: ReadonlySet<string>, options: CliOptions): CliResult {
-  const { config } = loadProject(options.cwd, options.split);
+function reportCommand(flags: ReadonlySet<string>, options: CommandOptions): CliResult {
+  const { config } = loadProject(options.cwd, options.readConfig());
   let unrecorded: string | undefined;
   const report = withStoredRecords(options.cwd, (store) => {
     const first = makeReport(config, store);
@@ -1182,10 +1130,10 @@ async function compareCommand(
   ref: string,
   variantName: string | null,
   flags: ReadonlySet<string>,
-  options: CliOptions,
+  options: CommandOptions,
 ): Promise<CliResult> {
   const project = options.cwd;
-  const loaded = loadConfig(project, options.split);
+  const loaded = options.readConfig();
   const repo = findRepo(project);
   if (repo === null) {
     return usageError(
@@ -1340,7 +1288,7 @@ async function compareCommand(
       for (const line of gradeText(graded, config).trimEnd().split("\n")) {
         lines.push(line);
       }
-      markLimit(project, graded.limit);
+      markLimit(project, config.split, graded.limit);
       if (graded.limit !== null) {
         return early(EXIT_LIMITED, `molabel: ${limitLine(graded.limit)}\n`);
       }
@@ -1462,16 +1410,17 @@ function compareArguments(
  */
 function openSplit(
   command: string,
-  split: string,
+  config: Config,
   unseal: boolean,
   project: string,
 ): string | null {
-  const config = loadConfig(project, split);
+  const split = config.split;
   const access = config.splits.get(split);
   if (access !== "sealed") {
     return unseal ? `split ${split} is open, so --unseal has nothing to open` : null;
   }
   if (!unseal) {
+    if (command === "status") return `split ${split} is sealed; a person decides when to open it`;
     return `split ${split} is sealed: it is kept for a final check, and a person decides when to open it. To open it, run the command with --split ${split} --unseal; each opening is recorded`;
   }
   mkdirSync(join(project, STORE_DIR), { recursive: true });
@@ -1479,7 +1428,14 @@ function openSplit(
   try {
     store.commit({
       records: [
-        { v: RECORD_VERSION, kind: "unseal", split, command, at: new Date().toISOString() },
+        {
+          v: RECORD_VERSION,
+          kind: "unseal",
+          id: randomUUID(),
+          split,
+          command,
+          at: new Date().toISOString(),
+        },
       ],
     });
   } finally {
@@ -1488,7 +1444,7 @@ function openSplit(
   return null;
 }
 
-export async function runCli(argv: readonly string[], options: CliOptions): Promise<CliResult> {
+export async function runCli(argv: readonly string[], input: CliOptions): Promise<CliResult> {
   const [first, ...rest] = argv;
   if (first === "--version" || first === "-V") {
     return { exitCode: EXIT_OK, stdout: `${packageVersion()}\n`, stderr: "" };
@@ -1500,7 +1456,7 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
   if (allowed === undefined) {
     return usageError(`unknown argument ${first}`);
   }
-  let split: string | undefined;
+  let split = input.split;
   let unseal = false;
   if (SPLIT_COMMANDS.has(first)) {
     const at = rest.indexOf("--split");
@@ -1550,13 +1506,17 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
     return usageError(`unknown argument ${unknown}`);
   }
   const flags = new Set(rest);
+  let loaded: Config | undefined;
+  const options: CommandOptions = {
+    ...input,
+    readConfig: () => (loaded ??= loadConfig(input.cwd, split)),
+  };
   try {
-    if (split !== undefined || unseal) {
-      const opened = openSplit(first, split ?? PRACTICE, unseal, options.cwd);
+    if (SPLIT_COMMANDS.has(first) && (split !== undefined || unseal)) {
+      const opened = openSplit(first, options.readConfig(), unseal, options.cwd);
       if (opened !== null) {
         return { exitCode: EXIT_USAGE, stdout: "", stderr: `molabel: ${opened}\n` };
       }
-      options = { ...options, split: split ?? PRACTICE };
     }
     if (compare !== null) {
       return await compareCommand(compare.ref, compare.variant, compare.flags, options);

@@ -61,7 +61,7 @@ molabel compare main --variant <name>  both sides with that variant's settings; 
 molabel clean              remove the git worktrees compare keeps
 molabel gate               exit 3 when a claim's final result is worse; for CI
 molabel gate --strict      also exit 6 when the evaluation did not complete; --json for JSON
-molabel export             every stored record as JSON Lines; --out <file> writes a file
+molabel export             records reachable from the selected split as JSON Lines; --out <file> writes a file
 molabel export --markdown  the report as Markdown for a pull request
 molabel review             serve the local page where a person answers the person checks
 molabel review --open      also open it in the browser; --reviewer <name>, --seed <n>, --limit <n>
@@ -176,7 +176,7 @@ final = "sealed"
 
 Every command that runs, grades or reads results works on one split, `practice` unless `--split <name>` names another: `run`, `grade`, `report`, `status`, `gate`, `export`, `review`, `gold`, `calibrate`, `import` and `compare`. A plan, its claims and their looks belong to one split, so a report on practice never mixes in test cases, and the final results counted for a comparison are those of its split. Every split's cases count toward the evaluation settings, so trials of one split stay comparable with another's.
 
-A sealed split is kept for a final check. A command opens it only with `--split <name> --unseal`; without `--unseal` it is refused, and `--unseal` on an open split is refused too. Each opening is stored with the command and the time, and `status` and `report` say "sealed split final was opened 3 times". `status` never gives a command that opens a sealed split: deciding to open it is a person's call.
+A sealed split is kept for a final check. A command opens it only with `--split <name> --unseal`; without `--unseal` it is refused, and `--unseal` on an open split is refused too. Trials run while a named split is open remain usable if it is sealed. Status and report show how many ran while it was open. Each opening records a unique id, the command and the time. Both `status` and `report` say "sealed split final was opened 3 times". `status` never gives a command that opens a sealed split: deciding to open it is a person's call.
 
 `import` places a row only in the split it names: a row whose case is in another split is refused with its line and the `--split` that would take it. `export` writes only the named split's cases, trials, outputs and verdicts, and the plans and looks of that split.
 
@@ -229,7 +229,7 @@ A person can also compare variants directly. With `answer = "pick"` (and `varian
 
 A judged check can name the person check it should agree with, `agrees_with = "<check>"`, and the report then says how often the judge matches the person on the same outputs, with a 95% Wilson interval, and each kind of disagreement.
 
-`molabel gold` writes each person check's settled answers (the latest answer to each item, leaving out "cannot say") to `gold/<check>.jsonl`, one line per item, in the same bytes every time. Commit it. A pass or fail gold file works as a judge's `known` file, to test a judge on people's answers.
+`molabel gold` writes each person check's settled answers (the latest answer to each item, leaving out "cannot say") to `gold/<check>.jsonl` for practice or `gold/split-<name>/<check>.jsonl` for another split, one line per item, in the same bytes every time. A named split travels with each gold row, including when you use `--out`. Calibration rejects rows tagged for another split. Commit it. A pass or fail gold file works as a judge's `known` file, to test a judge on people's answers.
 
 The page never receives a variant's name or id, a route, a trial number or a file path. List words to hide in `mask = ["word", ...]` at the top of `molabel.toml`. An output's content can still give its variant away: MoLabel only makes sure it does not say.
 

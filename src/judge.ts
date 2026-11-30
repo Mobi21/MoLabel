@@ -303,6 +303,7 @@ export function readKnown(
   file: string,
   withParts?: boolean,
   withContext?: boolean,
+  split = "practice",
 ): { items: KnownItem[]; hash: Hash } {
   const text = readFileSync(file, "utf8");
   const files: string[] = [];
@@ -323,6 +324,9 @@ export function readKnown(
       unknown
     >;
     const where = `${file} line ${index + 1}`;
+    const origin = (item as { split?: unknown } | null)?.split;
+    if (origin !== undefined && origin !== split)
+      throw new Error(`${where} is gold from split ${origin}; this command works on ${split}`);
     let shown: string | undefined;
     if (context !== undefined && context_file !== undefined) {
       throw new Error(`${where} has both "context" and "context_file": give one`);
@@ -418,13 +422,17 @@ function calibrationKey(check: JudgeCheck, known: Hash): Hash {
 }
 
 /** Whether this exact judge has passed its check on the current known-answer items. */
-export function judgeStatus(check: JudgeCheck, store: Store | null): JudgeStatus {
+export function judgeStatus(
+  check: JudgeCheck,
+  store: Store | null,
+  split = "practice",
+): JudgeStatus {
   if (check.test.known === null) {
     return { state: "not checked", reason: `checks.${check.name} names no known-answer items` };
   }
   let hash: Hash;
   try {
-    hash = readKnown(check.test.known, check.parts !== null, check.test.context).hash;
+    hash = readKnown(check.test.known, check.parts !== null, check.test.context, split).hash;
   } catch (error) {
     return { state: "not checked", reason: (error as Error).message };
   }
@@ -464,13 +472,14 @@ export async function calibrate(
   store: Store,
   routes: RouteMaker,
   stop?: AbortSignal,
+  split = "practice",
 ): Promise<CalibrateResult> {
   if (check.test.known === null) {
     return { kind: "no items", reason: `checks.${check.name} names no known-answer items (known)` };
   }
   let known: { items: KnownItem[]; hash: Hash };
   try {
-    known = readKnown(check.test.known, check.parts !== null, check.test.context);
+    known = readKnown(check.test.known, check.parts !== null, check.test.context, split);
   } catch (error) {
     return { kind: "no items", reason: (error as Error).message };
   }
@@ -486,7 +495,7 @@ export async function calibrate(
     if (result.kind === "stopped") {
       return result;
     }
-    store.commit({ records: result.usage });
+    store.commit({ records: result.usage.map((call) => ({ ...call, split })) });
     if (result.kind === "limit") {
       return { kind: "limit", message: result.message };
     }

@@ -182,7 +182,7 @@ test("a config with no checks gives its pinned plan", async () => {
   );
   assert.equal(
     makePlan(await loadWith("", "test"), [], { discarded: new Set() }).key,
-    "c8120c40de9b0254826c84692bbbc68a514e8bb24e9cf9c71acb4a7593c9f9d9",
+    "5541aaa2d8f699e492b67425e48db4671f7046eaf7eb23acbd775bf89a966bb0",
   );
 });
 

@@ -78,6 +78,8 @@ export interface TrialStage {
 export interface TrialRecord {
   readonly v: number;
   readonly kind: "trial";
+  /** Named split open when this trial ran, retained if the project later seals it. */
+  readonly ranOpenOn?: string;
   readonly variant: Hash;
   /** Key of the case record, so a trial belongs to one version of its case. */
   readonly case: Hash;
@@ -227,6 +229,7 @@ export type PlanSlot = {
 export interface PlanRecord {
   readonly v: number;
   readonly kind: "plan";
+  readonly split?: string;
   readonly evaluation: EvaluationSettings;
   /** Keys of the variant records, in config order. */
   readonly variants: readonly Hash[];
@@ -332,6 +335,8 @@ export interface CalibrationRecord {
 export interface UsageRecord {
   readonly v: number;
   readonly kind: "usage";
+  readonly split?: string;
+  readonly cases?: readonly Hash[];
   readonly grader: Hash;
   /** Hash of the prompt sent. */
   readonly prompt: Hash;
@@ -355,6 +360,7 @@ export interface UsageRecord {
 export interface UnsealRecord {
   readonly v: number;
   readonly kind: "unseal";
+  readonly id?: string;
   readonly split: string;
   /** The command that opened it, such as "report". */
   readonly command: string;
@@ -368,6 +374,8 @@ export interface UnsealRecord {
 export interface ReviewRecord {
   readonly v: number;
   readonly kind: "review";
+  readonly split?: string;
+  readonly cases?: readonly Hash[];
   readonly reviewer: string;
   readonly seed: number;
   /** Keys of the person checks the queue held. */
@@ -511,6 +519,7 @@ function identityOf(record: AnyRecord): Json {
       };
     case "plan": {
       const plan = {
+        ...(record.split === undefined ? {} : { split: record.split }),
         evaluation: record.evaluation,
         variants: record.variants,
         slots: record.slots,
@@ -543,7 +552,12 @@ function identityOf(record: AnyRecord): Json {
     case "review":
       return { reviewer: record.reviewer, seed: record.seed, checks: record.checks, at: record.at };
     case "unseal":
-      return { split: record.split, command: record.command, at: record.at };
+      return {
+        split: record.split,
+        command: record.command,
+        at: record.at,
+        ...(record.id === undefined ? {} : { id: record.id }),
+      };
   }
 }
 

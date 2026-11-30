@@ -1,5 +1,5 @@
 import type { Config } from "./config.ts";
-import { gradedTrials, wantedVerdict } from "./grade.ts";
+import { gradedTrials, splitContext, wantedVerdict } from "./grade.ts";
 import { itemKey, type PersonCheck, personAnswers, pickSlot } from "./person.ts";
 import { discardedTrials } from "./plan.ts";
 import { canonicalJson, type Hash, type Json, type VerdictValue } from "./records.ts";
@@ -11,6 +11,7 @@ const LABELS = "ABCDEFGHI";
 export interface GoldLine {
   /** yes or no for pass or fail, the score for a scale, A, B or "same" for a pick. */
   readonly answer: string | number;
+  readonly split?: string;
   readonly check: string;
   /** The cases whose trials wrote this output, with each case's key where it has one. */
   readonly cases: readonly { readonly id: string; readonly key?: string }[];
@@ -43,23 +44,8 @@ function answerOf(value: VerdictValue): string | number | null {
   }
 }
 
-/**
- * The settled answers of a person check: for each item, the answer that counts (the highest
- * revision, from any reviewer) when it is not "cannot say". One line per item, as canonical
- * JSON with sorted keys, sorted by the outputs' content and then the cases, so the same store
- * always gives the same bytes. Reads the store only.
- */
-export function goldLines(config: Config, store: Store, check: PersonCheck): GoldLine[] {
-  const answers = personAnswers(store, check);
-  const graders = new Map(store.list("grader").map((entry) => [entry.key, entry.record]));
-  const contentOf = (output: Hash): { content: Hash; text: string } | null => {
-    const stored = store.get("output", output);
-    const text = stored === undefined ? undefined : store.readContent(stored.record.content);
-    return stored === undefined || text === undefined
-      ? null
-      : { content: stored.record.content, text: text.toString("utf8") };
-  };
-  // The cases behind each item.
+/** The current split's case ids and keys for each reachable review item. */
+export function personItemCases(config: Config, store: Store, check: PersonCheck) {
   const casesOf = new Map<Hash, Map<string, string | null>>();
   const graded = gradedTrials(config, store.list("trial"), discardedTrials(store));
   const note = (item: Hash, id: string, key: string | null) => {
@@ -85,7 +71,11 @@ export function goldLines(config: Config, store: Store, check: PersonCheck): Gol
         (entry) =>
           entry?.trial.record.stages.find((stage) => stage.name === check.stage)?.output ?? null,
       );
-      const slot = pickSlot(check, outputs, check.test.key ? first.case.record.key : null);
+      const slot = pickSlot(
+        check,
+        outputs,
+        splitContext(first.case.record.split, check.test.key ? first.case.record.key : null),
+      );
       note(slot.item, first.case.record.id, first.case.expected);
     }
   } else {
@@ -97,6 +87,26 @@ export function goldLines(config: Config, store: Store, check: PersonCheck): Gol
       );
     }
   }
+  return casesOf;
+}
+
+/**
+ * The settled answers of a person check: for each item, the answer that counts (the highest
+ * revision, from any reviewer) when it is not "cannot say". One line per item, as canonical
+ * JSON with sorted keys, sorted by the outputs' content and then the cases, so the same store
+ * always gives the same bytes. Reads the store only.
+ */
+export function goldLines(config: Config, store: Store, check: PersonCheck): GoldLine[] {
+  const answers = personAnswers(store, check);
+  const graders = new Map(store.list("grader").map((entry) => [entry.key, entry.record]));
+  const contentOf = (output: Hash): { content: Hash; text: string } | null => {
+    const stored = store.get("output", output);
+    const text = stored === undefined ? undefined : store.readContent(stored.record.content);
+    return stored === undefined || text === undefined
+      ? null
+      : { content: stored.record.content, text: text.toString("utf8") };
+  };
+  const casesOf = personItemCases(config, store, check);
   const lines: GoldLine[] = [];
   for (const [item, verdict] of answers) {
     const answer = answerOf(verdict.value);
@@ -113,6 +123,7 @@ export function goldLines(config: Config, store: Store, check: PersonCheck): Gol
       .map(([id, key]) => (key === null ? { id } : { id, key }));
     const identity = graders.get(verdict.grader)?.identity as { reviewer?: unknown } | undefined;
     const common = {
+      ...(config.split === "practice" ? {} : { split: config.split }),
       answer,
       check: check.name,
       cases: caseList,

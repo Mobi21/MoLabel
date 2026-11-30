@@ -333,6 +333,9 @@ export async function runTrial(
     const trial: TrialRecord = {
       v: RECORD_VERSION,
       kind: "trial",
+      ...(task.case.record.split && config.splits.get(task.case.record.split) === "open"
+        ? { ranOpenOn: task.case.record.split }
+        : {}),
       variant: task.variant.key,
       case: task.case.key,
       n: task.n,

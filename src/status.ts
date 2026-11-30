@@ -97,7 +97,13 @@ function changedVariants(config: Config, store: Store | null): string[] {
   }
   const current = new Set(config.variants.map((variant) => variant.key));
   const names = new Set(config.variants.map((variant) => variant.name));
-  const ran = new Set(store.list("trial").map((entry) => entry.record.variant));
+  const cases = new Set(config.cases.map((entry) => entry.key));
+  const ran = new Set(
+    store
+      .list("trial")
+      .filter((entry) => cases.has(entry.record.case))
+      .map((entry) => entry.record.variant),
+  );
   const changed = new Set<string>();
   for (const entry of store.list("variant")) {
     const { name } = entry.record;
@@ -156,7 +162,7 @@ export function projectStatus(input: StatusInput): Status {
     }
   }
   for (const check of judges) {
-    const status = judgeStatus(check, store);
+    const status = judgeStatus(check, store, config.split);
     if (check.test.known === null) {
       blockers.push({
         kind: "judge-no-known",
@@ -289,7 +295,9 @@ export function projectStatus(input: StatusInput): Status {
             message: `${blocker.message} Split ${split} is sealed, so no command is given: a person decides whether to open it again.`,
             next: null,
           }
-        : { ...blocker, next: [...blocker.next, "--split", split] },
+        : blocker.next[1] === "doctor"
+          ? blocker
+          : { ...blocker, next: [...blocker.next, "--split", split] },
   );
   return { v: 1, final: placed.length === 0, blockers: placed, notes, claims };
 }
