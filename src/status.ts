@@ -24,6 +24,7 @@ export type BlockerKind =
   | "plan-not-saved"
   | "usage-limit"
   | "to-grade"
+  | "to-import"
   | "needs-person";
 
 export interface Blocker {
@@ -235,6 +236,15 @@ export function projectStatus(input: StatusInput): Status {
           ? `${ungraded} slots have trials but no verdict.`
           : `${ungraded} slots have trials but no verdict, with ${report.unfinished.ungradedParts} parts to grade.`,
       next: [MOLABEL, "grade"],
+    });
+  }
+
+  // grade never grades an imported trial, so its missing verdicts can come only from an import.
+  for (const entry of report.unfinished.toImport ?? []) {
+    blockers.push({
+      kind: "to-import",
+      message: `${entry.slots} slots of trials imported from ${entry.source} have no verdict, and only an import from ${entry.source} can give them: import a file with their rows.`,
+      next: [MOLABEL, "import", `<file of ${entry.source} rows>`],
     });
   }
 

@@ -7,6 +7,7 @@ import {
   type Check,
   type CommandTest,
   type Config,
+  type ContextText,
   checkApplies,
   checkStages,
   OWN_MEASUREMENT,
@@ -83,7 +84,11 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
     check: check.key,
     outputs: output === null ? [] : [output],
     // A trial that did not write the stage gets a verdict of its own.
-    context: output === null ? trial.key : check.test.key ? testCase.record.key : null,
+    context: withSource(
+      check,
+      testCase,
+      output === null ? trial.key : check.test.key ? testCase.record.key : null,
+    ),
     grader: graderOf(check, trial.record),
     note: null,
     // A check on several stages names the stage on every verdict, parts included.
@@ -91,6 +96,34 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
   };
   const key = keyOf({ ...verdict, value: { type: "yes" } });
   return { check, case: testCase, output, key, verdict, part: null };
+}
+
+/**
+ * The case's context for the check's stage, for a judged check with `context = true`: the text
+ * the judge is shown, or why there is none. Null for every other check.
+ */
+export function contextFor(check: Check, testCase: Case): ContextText | { error: string } | null {
+  if (check.test.type !== "judge" || !check.test.context) {
+    return null;
+  }
+  return (
+    testCase.context?.get(check.stage)?.read() ?? {
+      error: `case ${testCase.record.id} names no context for stage ${check.stage}`,
+    }
+  );
+}
+
+/**
+ * A verdict's context with the case's context folded in, for a check that shows it: the
+ * file's content hash, or the reason it has none, so editing one case's context file, or
+ * adding a missing one, asks again for that case's verdicts only.
+ */
+function withSource(check: Check, testCase: Case, context: Hash | null): Hash | null {
+  const source = contextFor(check, testCase);
+  if (source === null) {
+    return context;
+  }
+  return hashJson({ context, source: "hash" in source ? source.hash : { missing: source.error } });
 }
 
 /**
@@ -599,10 +632,15 @@ function judgeItem(wanted: Wanted, store: Store): JudgeItem | VerdictValue {
   if (check.test.key && wanted.case.expected === null) {
     return unknown(`case ${wanted.case.record.id} has no key`);
   }
+  const source = contextFor(check, wanted.case);
+  if (source !== null && !("text" in source)) {
+    return unknown(source.error);
+  }
   return {
     output: content.toString("utf8"),
     key: check.test.key ? wanted.case.expected : null,
     ...(wanted.part === null ? {} : { part: canonicalJson(wanted.part.data) }),
+    ...(source === null ? {} : { context: source.text }),
   };
 }
 
@@ -714,9 +752,12 @@ export async function grade(
     const partRuns: Wanted[][] = [];
     for (const check of config.checks) {
       // A person answers a person check in molabel review; grade never does.
-      if (refused.has(check.name) || check.test.type === "person") {
+      if (check.test.type === "person") {
         continue;
       }
+      // A refused judge is not asked, but what needs no judge, such as a missing stage or
+      // context, is still stored.
+      const unasked = refused.has(check.name);
       const missingParts: Wanted[] = [];
       for (const verdict of wantedVerdicts(check, trial, testCase)) {
         if (store.has("verdict", verdict.key)) {
@@ -728,6 +769,8 @@ export async function grade(
             const item = judgeItem(verdict, store);
             if ("type" in item) {
               immediate.push({ ...verdict.verdict, value: item });
+            } else if (unasked) {
+              queued.delete(verdict.key);
             } else {
               const entry = judged.get(check.name) ?? { check, items: [] };
               judged.set(check.name, entry);
@@ -855,7 +898,15 @@ export async function grade(
       }
       spent.push(...result.usage);
       if (result.kind === "limit") {
-        store.commit({ records: result.usage });
+        // Items answered before the limit are stored; the rest wait for the next grade.
+        const answered = batch.items.flatMap((entry, index): VerdictRecord[] => {
+          const found = result.verdicts?.[index];
+          return found == null
+            ? []
+            : [{ ...entry.wanted.verdict, value: found.value, note: found.note }];
+        });
+        store.commit({ records: [...answered, ...result.usage] });
+        tally(answered);
         limit ??= { check: batch.check.name, message: result.message };
         return;
       }

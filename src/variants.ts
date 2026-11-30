@@ -23,13 +23,20 @@ export class SubmoduleError extends GitError {
   }
 }
 
-/** Runs git without a shell, with its input closed, and returns what it printed. */
-export function git(args: readonly string[], cwd: string, env?: NodeJS.ProcessEnv): string {
+/** Runs git without a shell, with its input closed or given, and returns what it printed. */
+export function git(
+  args: readonly string[],
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+  input?: string,
+): string {
   const result = spawnSync("git", args, {
     cwd,
     env: env ?? process.env,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    ...(input === undefined
+      ? { stdio: ["ignore", "pipe", "pipe"] }
+      : { input, stdio: ["pipe", "pipe", "pipe"] }),
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -170,7 +177,13 @@ function leftOut(
 /** Drops paths from the index `env` names, whatever state they are in on disk. */
 function removeFromIndex(repo: Repo, paths: readonly string[], env: NodeJS.ProcessEnv): void {
   if (paths.length > 0) {
-    git(["update-index", "--force-remove", "--", ...paths], repo.root, env);
+    // On stdin, one path per NUL, so any number of paths fits: a command line has a limit.
+    git(
+      ["update-index", "--force-remove", "-z", "--stdin"],
+      repo.root,
+      env,
+      `${paths.join("\0")}\0`,
+    );
   }
 }
 
