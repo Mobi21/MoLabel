@@ -272,7 +272,9 @@ export function importVerdicts(
         continue;
       }
       if (isPerson(check)) {
-        if (config.people === "none") {
+        // A pick shows only the variants it names, so it needs nothing of another variant.
+        const shown = check.test.variants;
+        if (config.people === "none" || (shown !== null && !shown.includes(slot.variant.name))) {
           continue;
         }
         // A person would have nothing to look at: an imported trial holds no output.

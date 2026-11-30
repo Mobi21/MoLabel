@@ -518,3 +518,61 @@ test("an import is refused for a slot a person check needs, since a person has n
     assert.equal(recordCount(directory), 0);
   });
 });
+
+test("an imported held-out trial of an old evaluation does not make a judge needed", async () => {
+  const judged = [
+    "[checks.judged]",
+    'by = "judge"',
+    'stage = "answer"',
+    'route = "judge"',
+    'question = "Is it good?"',
+    'known = "known.jsonl"',
+  ];
+  const files = smallProject({
+    checks: judged,
+    cases: (index) => (index === 7 ? { heldOut: true } : {}),
+  });
+  await withProject(files, async (directory) => {
+    const all = rowsFor([{ name: "judged" }]);
+    writeFileSync(join(directory, "old.jsonl"), lines(all));
+    assert.equal((await runCli(["import", "old.jsonl"], { cwd: directory })).exitCode, EXIT_OK);
+    const other = JSON.stringify([process.execPath, "{project}/agent.mjs", "other"]);
+    writeFileSync(join(directory, "molabel.toml"), smallConfig({ checks: judged, run: other }));
+    const ordinary = all.filter((row) => (row as { case: string }).case !== "c7");
+    writeFileSync(join(directory, "new.jsonl"), lines(ordinary));
+    const again = await runCli(["import", "new.jsonl"], { cwd: directory });
+    assert.equal(again.exitCode, EXIT_OK, again.stderr);
+    const status = (await runCli(["status"], { cwd: directory })).stdout;
+    assert.doesNotMatch(status, /has not passed its check/);
+  });
+});
+
+test("a pick check needs nothing of a variant it does not show", async () => {
+  const pick = [
+    "[checks.better]",
+    'by = "person"',
+    'stage = "answer"',
+    'question = "Which is better?"',
+    'answer = "pick"',
+    'variants = ["agent", "plain"]',
+  ];
+  const files = smallProject({ checks: [...COMMAND("first"), ...pick] });
+  files["molabel.toml"] = `${files["molabel.toml"]}\n`.replace(
+    "[routes.judge]",
+    "[variants.third]\nx = 3\n[routes.judge]",
+  );
+  await withProject(files, async (directory) => {
+    const rows = Array.from({ length: 8 }, (_, index) => ({
+      source: "lab",
+      case: `c${index}`,
+      variant: "third",
+      repeat: 1,
+      stage: "answer",
+      check: "first",
+      value: "yes",
+    }));
+    writeFileSync(join(directory, "rows.jsonl"), lines(rows));
+    const result = await runCli(["import", "rows.jsonl"], { cwd: directory });
+    assert.equal(result.exitCode, EXIT_OK, result.stderr);
+  });
+});

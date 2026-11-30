@@ -30,11 +30,13 @@ export interface JudgeCheck extends Check {
 /**
  * Whether a judge must pass its check: its check applies to a case whose verdicts can be asked
  * for. Those are the cases a plan includes, held-out ones only when `heldOut` is set, and any
- * held-out case that already has a trial, since `grade` grades every finished trial. A judge
+ * held-out case that already has a trial MoLabel ran, since `grade` grades every finished trial
+ * it ran. A judge
  * whose check applies to none of them is never asked, so it needs no check. A judge is never
  * asked about an imported trial either, so a case is not askable when every slot the config
  * gives it now, each variant's repeats 1 to `trials` under the current trial evaluation, holds
- * an imported trial. A slot MoLabel would run is askable, whatever was imported elsewhere. Report, status, grade and calibrate all decide with this one rule.
+ * an imported trial. A slot MoLabel would run is askable, whatever was imported
+ * elsewhere. Report, status, grade and calibrate all decide with this one rule.
  */
 export function judgeNeeded(
   check: Check,
@@ -42,7 +44,10 @@ export function judgeNeeded(
   trials: readonly Pick<TrialRecord, "case" | "variant" | "n" | "source" | "evaluation">[],
   heldOut: boolean,
 ): boolean {
-  const ran = new Set(trials.map((trial) => trial.case));
+  // Only a trial MoLabel ran is graded; an imported one, of any evaluation, never is.
+  const ran = new Set(
+    trials.filter((trial) => trial.source === undefined).map((trial) => trial.case),
+  );
   const variants = new Set((config.variants ?? []).map((variant) => variant.key));
   const current = config.evaluation === undefined ? null : evaluationHash(config.evaluation);
   const imported = new Map<Hash, Set<string>>();
