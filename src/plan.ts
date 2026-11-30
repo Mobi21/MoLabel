@@ -1,4 +1,4 @@
-import type { Case, Config, Variant } from "./config.ts";
+import { type Case, type Config, checkStages, type Variant } from "./config.ts";
 import {
   evaluationHash,
   type Hash,
@@ -118,8 +118,11 @@ export function makePlan(
           slots.push({ family, case: entry.key, n, stage, check: null });
         }
       }
+      // A check on several stages has a slot on each of them the case has.
       for (const check of config.checks) {
-        slots.push({ family, case: entry.key, n, stage: check.stage, check: check.key });
+        for (const stage of checkStages(check, entry)) {
+          slots.push({ family, case: entry.key, n, stage, check: check.key });
+        }
       }
       for (const variant of config.variants) {
         const seen = attempts.get(trialSlot(variant.key, entry.key, n));

@@ -94,6 +94,8 @@ molabel --help             this list
 
 A case is one line of the cases file, as JSON: `id` and `input`, and optionally `key` (the right answer, which the run command never sees), `family` (related cases share one) and `group` (families that are not independent share one). `heldOut: true` keeps a case out of every run unless `--held-out` is given. `stages`, a list of declared stage names in declared order, says which stages this case has, for projects whose cases differ, such as one request or several: the run command writes only those, and a check on a stage the case does not have gives "does not apply" with no command run and no judge or person asked, so the claim leaves that case out. A case without `stages` has every stage. An unknown name, an empty list, a repeat or the wrong order is an error naming the line. Editing a case's `stages` makes it a new case, so its trials run again; listing every stage is also a different case from leaving `stages` out. A judge whose check applies to no case is never asked and needs no `molabel calibrate`.
 
+A check's `stage` may also be `"*"`, every declared stage, or a list of declared stages in declared order. Such a check has one slot for each of its stages that a case has, each graded as a check on that stage alone would be, with parts, scores and `na` as usual. A claim on it averages a case's stages, then the case's repeats and cases as always, so with one stage per request of a conversation, lines average into requests and requests into the case. A person check reads one stage.
+
 `run` is the command that runs your system on one case, as a list, started without a shell. Each trial runs it in a fresh empty folder, with `{project}` in the command replaced by your project's folder. It gets `MOLABEL_INPUT`, a file holding the case's input; `MOLABEL_OUTPUT`, a folder to write one file per stage into, named after the stage; `MOLABEL_SETTINGS`, the variant's settings as JSON; `MOLABEL_CASE` and `MOLABEL_TRIAL`; and `MOLABEL_STAGES`, the stages this case has as a JSON list. A trial that exits 0 with every stage its case has is complete; writing a stage the case does not have fails it. One that crashes or times out is failed and is retried up to 3 attempts in all. Other settings: `trials` (repeats per case, default 1), `timeout` in seconds (default 300), `concurrency` (default 4) and `held_out`, a list of case ids.
 
 Each `[variants.<name>]` table holds the settings that variant changes, which reach the run command as `MOLABEL_SETTINGS`. `run`, `grade` and `report` need at least one variant, and a claim compares two.
@@ -219,7 +221,7 @@ When another harness already ran and graded your cases, `molabel import <file>` 
 - `part` is the part id, for a check on parts and only then.
 - `value` is `yes`, `no`, `unknown`, `na` or a number from 0 to 1. `reason` is optional: an unknown verdict's reason, or a note.
 - A row naming anything the config lacks, or a value it cannot read, refuses the whole file with its line number, and nothing is stored.
-- Each repeat of a case on a variant that a file names must have every verdict the config's checks ask of it, since nothing else grades an imported trial. A check on a stage the case does not have asks for no row. A person check that applies to a repeat refuses its import, since a person would have nothing to look at, unless `people = "none"`.
+- Each repeat of a case on a variant that a file names must have every verdict the config's checks ask of it, since nothing else grades an imported trial. A check on a stage the case does not have asks for no row. A row of a check on several stages names one of its stages, and a case needs rows only on the stages it has. A person check that applies to a repeat refuses its import, since a person would have nothing to look at, unless `people = "none"`.
 
 Importing a file twice stores nothing the second time. A row that disagrees with what an earlier import stored is refused with its line, never overwritten.
 
@@ -276,6 +278,7 @@ npm run check:score
 npm run check:stages
 npm run check:parts
 npm run check:import
+npm run check:import-large
 npm run perf:store
 npm run perf:run
 npm run perf:report      # -- 2400 for 24,000 verdicts

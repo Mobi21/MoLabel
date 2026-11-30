@@ -47,6 +47,7 @@
     "perf:parts": "node scripts/perf-parts.mjs",
     "check:parts": "node scripts/parts-test.mjs",
     "check:import": "node scripts/import-test.mjs",
+    "check:import-large": "node scripts/import-large-test.mjs",
     "perf:import": "node scripts/perf-import.mjs"
   },
   "devDependencies": {

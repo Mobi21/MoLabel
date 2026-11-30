@@ -233,10 +233,18 @@ export interface CommandTest {
   readonly timeoutS: number;
 }
 
-/** A code check from `[checks.<name>]`: one question asked of one stage of every trial. */
+/**
+ * A check from `[checks.<name>]`: one question asked of one stage of every trial, or of each
+ * of several stages. A check on several stages has `stage` "*" and lists them in `stages`;
+ * each slot reads it through `atStage`, a view of it on that one stage.
+ */
 export interface Check {
   readonly name: string;
   readonly stage: string;
+  /** For a check on several stages: the declared stages it reads, in declared order. */
+  readonly stages?: readonly string[];
+  /** Set on the view `atStage` gives, so a verdict on a missing stage names its stage. */
+  readonly perStage?: true;
   readonly test: CheckTest;
   readonly record: CheckRecord;
   readonly key: Hash;
@@ -465,14 +473,34 @@ export function parseCases(
   return cases;
 }
 
+/** The stages a check gives a case slots on: its one stage, or those of its stages the case has. */
+export function checkStages(
+  check: Pick<Check, "stage" | "stages">,
+  testCase: Pick<Case, "stages">,
+): readonly string[] {
+  return check.stages === undefined
+    ? [check.stage]
+    : check.stages.filter((stage) => testCase.stages.includes(stage));
+}
+
+/** A check on several stages seen on one of them, graded as a check on that stage alone. */
+export function atStage<T extends Check>(check: T, stage: string): T {
+  const { stages: _stages, ...rest } = check;
+  return { ...rest, stage, perStage: true } as T;
+}
+
 /**
- * Whether a check applies to a case: the case has the check's stage. It depends on the case
- * alone, never on a trial or an output, so it is the same before, during and after a run.
+ * Whether a check applies to a case: the case has the check's stage, or for a check on several
+ * stages one of them. It depends on the case alone, never on a trial or an output, so it is
+ * the same before, during and after a run.
  */
 export function checkApplies(
-  check: Pick<Check, "stage" | "parts">,
+  check: Pick<Check, "stage" | "parts"> & Partial<Pick<Check, "stages">>,
   testCase: Pick<Case, "stages" | "parts">,
 ): boolean {
+  if (check.stages !== undefined) {
+    return check.stages.some((stage) => checkApplies({ stage, parts: check.parts }, testCase));
+  }
   if (!testCase.stages.includes(check.stage)) {
     return false;
   }
@@ -481,7 +509,7 @@ export function checkApplies(
 
 /** Whether a check applies to at least one of `cases`. A check that applies to none needs nothing. */
 export function appliesToAny(
-  check: Pick<Check, "stage" | "parts">,
+  check: Pick<Check, "stage" | "parts"> & Partial<Pick<Check, "stages">>,
   cases: readonly Pick<Case, "stages" | "parts">[],
 ): boolean {
   return cases.some((testCase) => checkApplies(check, testCase));
@@ -798,6 +826,52 @@ function tablesOf(value: TomlValue | undefined, name: string, fail: Fail): [stri
 }
 
 /**
+ * A check's `stage`: one declared stage, "*" for every declared stage, or a list of declared
+ * stages in declared order. `written` is the value as given, which goes in the check's
+ * identity, so a check on one stage keeps exactly the identity it has always had.
+ */
+function readStage(
+  value: unknown,
+  declared: readonly string[],
+  refuse: (message: string) => never,
+): { stage: string; stages?: readonly string[]; written: Json } {
+  if (typeof value === "string") {
+    if (value === "*") {
+      return { stage: "*", stages: declared, written: "*" };
+    }
+    if (!declared.includes(value)) {
+      refuse('must name a declared stage, "*" or a list of declared stages');
+    }
+    return { stage: value, written: value };
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.some((entry) => typeof entry !== "string")
+  ) {
+    refuse('must name a declared stage, "*" or a list of declared stages');
+  }
+  const names = value as string[];
+  const unknown = names.find((name) => !declared.includes(name));
+  if (unknown !== undefined) {
+    refuse(`names ${unknown}, which is not a declared stage; declared: ${declared.join(", ")}`);
+  }
+  if (new Set(names).size !== names.length) {
+    refuse("names a stage twice");
+  }
+  if (
+    names.some(
+      (name, at) => at > 0 && declared.indexOf(name) < declared.indexOf(names[at - 1] as string),
+    )
+  ) {
+    refuse(
+      `must list stages in declared order: ${declared.filter((name) => names.includes(name)).join(", ")}`,
+    );
+  }
+  return { stage: "*", stages: names, written: names };
+}
+
+/**
  * Reads `[checks.<name>]`. A check names a stage and a `type`, and what it compares with:
  * `key = true` for the case's key, or a fixed `value` for `contains` and `equals`.
  */
@@ -839,10 +913,11 @@ function parseChecks(
         fail(at(key), `unknown check setting ${key}`);
       }
     }
-    const stage = table.stage;
-    if (typeof stage !== "string" || !stages.includes(stage)) {
-      fail(at("stage"), `${path}.stage must name a declared stage`);
-    }
+    const {
+      stage,
+      stages: every,
+      written,
+    } = readStage(table.stage, stages, (message) => fail(at("stage"), `${path}.stage ${message}`));
     const type = table.type;
     if (typeof type !== "string" || !Object.hasOwn(CHECK_SETTINGS, type)) {
       fail(at("type"), `${path}.type must be "contains", "equals", "json" or "command"`);
@@ -899,7 +974,9 @@ function parseChecks(
       );
     }
     // Everything that could change an answer: the stage, the test and how molabel runs it.
-    const spec = (parts === null ? { stage, ...test } : { stage, ...test, parts }) as Json;
+    const spec = (
+      parts === null ? { stage: written, ...test } : { stage: written, ...test, parts }
+    ) as Json;
     const record: CheckRecord = {
       v: RECORD_VERSION,
       kind: "check",
@@ -918,6 +995,7 @@ function parseChecks(
     return {
       name,
       stage,
+      ...(every === undefined ? {} : { stages: every }),
       test,
       record,
       key: keyOf(record),
@@ -965,10 +1043,11 @@ function parseJudgeCheck(
       fail(at(key), `unknown judge check setting ${key}`);
     }
   }
-  const stage = table.stage;
-  if (typeof stage !== "string" || !stages.includes(stage)) {
-    fail(at("stage"), `${path}.stage must name a declared stage`);
-  }
+  const {
+    stage,
+    stages: every,
+    written,
+  } = readStage(table.stage, stages, (message) => fail(at("stage"), `${path}.stage ${message}`));
   const routeName = table.route;
   const route = routes.find((entry) => entry.name === routeName);
   if (typeof routeName !== "string" || route === undefined) {
@@ -1039,7 +1118,7 @@ function parseJudgeCheck(
   // so they are left out. A fake route is named by its script file, as a real route is by its
   // model: editing the script, like a provider changing a model, does not make a new judge.
   const judge = {
-    stage,
+    stage: written,
     key: test.key,
     question,
     batch,
@@ -1059,8 +1138,8 @@ function parseJudgeCheck(
     answer: "pass_fail",
     ask: canonicalJson(
       (parts === null
-        ? { stage, key: test.key, question }
-        : { stage, key: test.key, question, parts }) as Json,
+        ? { stage: written, key: test.key, question }
+        : { stage: written, key: test.key, question, parts }) as Json,
     ),
     scale: null,
   };
@@ -1080,7 +1159,17 @@ function parseJudgeCheck(
             judge: { ...(judge as Record<string, Json>), parts },
           },
   };
-  return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader), parts };
+  return {
+    name,
+    stage,
+    ...(every === undefined ? {} : { stages: every }),
+    test,
+    record,
+    key: keyOf(record),
+    grader,
+    graderKey: keyOf(grader),
+    parts,
+  };
 }
 
 /**
@@ -1102,8 +1191,11 @@ function parsePersonCheck(
     }
   }
   const stage = table.stage;
-  if (typeof stage !== "string" || !stages.includes(stage)) {
-    fail(at("stage"), `${path}.stage must name a declared stage`);
+  if (typeof stage !== "string" || stage === "*" || !stages.includes(stage)) {
+    fail(
+      at("stage"),
+      `${path}.stage must name one declared stage: a person check reads one stage, since a person answers one output at a time`,
+    );
   }
   const question = table.question;
   if (typeof question !== "string" || question.trim() === "") {
