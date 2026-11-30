@@ -355,12 +355,13 @@ test("calibrate --json gives JSON for a judge that is not needed", async () => {
   });
 });
 
-test("a judge needed only by a held-out case is needed by no command until that case runs", async () => {
+test("a judge needed only by another split's case is needed by no command on this split", async () => {
   const files = answerOnly({ judge: true });
-  // The only case with a detail is held out; the case in the plan has only an answer.
+  files["molabel.toml"] = `${files["molabel.toml"]}\n[splits]\ntest = "open"\n`;
+  // The only case with a detail is in the test split; the practice case has only an answer.
   files["cases.jsonl"] = [
     JSON.stringify({ id: "c0", input: "0", stages: ["answer"] }),
-    JSON.stringify({ id: "c1", input: "1", heldOut: true }),
+    JSON.stringify({ id: "c1", input: "1", split: "test" }),
   ].join("\n");
   await withProject(files, async (directory) => {
     await runCli(["run", "--go"], { cwd: directory });
@@ -373,16 +374,20 @@ test("a judge needed only by a held-out case is needed by no command until that 
     const status = JSON.parse((await runCli(["status", "--json"], { cwd: directory })).stdout);
     assert.equal(status.final, true, JSON.stringify(status.blockers));
     assert.equal((await runCli(["gate", "--strict"], { cwd: directory })).exitCode, EXIT_OK);
-    // Once the held-out case has run, its verdicts can be asked for, and every command needs
-    // the judge checked.
-    await runCli(["run", "--go", "--held-out"], { cwd: directory });
-    const after = JSON.parse((await runCli(["grade", "--json"], { cwd: directory })).stdout);
+    // On the test split, its verdicts can be asked for, and every command needs the judge checked.
+    await runCli(["run", "--go", "--split", "test"], { cwd: directory });
+    const after = JSON.parse(
+      (await runCli(["grade", "--json", "--split", "test"], { cwd: directory })).stdout,
+    );
     assert.equal(after.judges[0].refused, true);
     const blockers = JSON.parse(
-      (await runCli(["status", "--json"], { cwd: directory })).stdout,
+      (await runCli(["status", "--json", "--split", "test"], { cwd: directory })).stdout,
     ).blockers;
     assert.ok(blockers.some((blocker: { kind: string }) => blocker.kind === "judge-unchecked"));
-    assert.notEqual((await runCli(["calibrate"], { cwd: directory })).exitCode, EXIT_OK);
+    assert.notEqual(
+      (await runCli(["calibrate", "--split", "test"], { cwd: directory })).exitCode,
+      EXIT_OK,
+    );
   });
 });
 

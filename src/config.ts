@@ -88,7 +88,8 @@ const TOP_LEVEL_KEYS = new Set([
   "trials",
   "timeout",
   "concurrency",
-  "held_out",
+  "splits",
+  "keys",
   "variants",
   "checks",
   "claims",
@@ -142,7 +143,7 @@ const CASE_FIELDS = new Set([
   "key",
   "family",
   "group",
-  "heldOut",
+  "split",
   "stages",
   "parts",
   "context",
@@ -318,6 +319,14 @@ export interface Config {
   readonly link: readonly string[];
   /** The cases file, as `cases` names it, relative to the project. */
   readonly casesPath: string;
+  /** The keys file, as `keys` names it, or null when every key is inline. */
+  readonly keysPath: string | null;
+  /** The split this config's `cases` are of. */
+  readonly split: string;
+  /** Every split and its access: practice is always there and open. */
+  readonly splits: ReadonlyMap<string, "open" | "sealed">;
+  /** The cases of every split, for what must see them all, such as the evaluation settings. */
+  readonly allCases: readonly Case[];
   /** The model routes `[routes.<name>]` names. Running and code checks never use them. */
   readonly routes: readonly RouteSettings[];
   /**
@@ -362,15 +371,20 @@ function positiveInteger(
 
 /**
  * Reads `cases` as JSON Lines: one object per line with `id` and `input`, and optionally
- * `key`, `family`, `group` and `heldOut`. Family defaults to the id and group to the
- * family. A family in two groups is refused.
+ * `key`, `family`, `group` and `split`. Family defaults to the id and group to the
+ * family. A family in two groups is refused. `splits` names the declared splits besides
+ * practice; `keys` gives keys read from a keys file, which a case may not also have inline.
  */
 export function parseCases(
   text: string,
   file: string,
-  heldOutIds: ReadonlySet<string>,
+  splits: ReadonlySet<string>,
   declared: readonly string[],
   folder: string = dirname(file),
+  keys: ReadonlyMap<
+    string,
+    { readonly key: string; readonly file: string; readonly line: number }
+  > = new Map(),
 ): Case[] {
   // One handle per context file, however many cases or stages name it; it reads on first use.
   const handles = new Map<string, ContextFile>();
@@ -439,11 +453,23 @@ export function parseCases(
     };
     const id = text("id", true) as string;
     const input = text("input", true) as string;
-    const expected = text("key", false) ?? null;
+    const inline = text("key", false) ?? null;
+    const fromFile = keys.get(id);
+    if (inline !== null && fromFile !== undefined) {
+      throw new LineError(fromFile.file, fromFile.line, `case ${id} has a key in ${file} too`);
+    }
+    const expected = inline ?? fromFile?.key ?? null;
     const family = text("family", false) ?? id;
     const group = text("group", false) ?? family;
-    if (fields.heldOut !== undefined && typeof fields.heldOut !== "boolean") {
-      fail("heldOut must be true or false");
+    let split: string | undefined;
+    if (fields.split !== undefined) {
+      if (typeof fields.split !== "string" || fields.split === "") {
+        fail("split must be the name of a split");
+      }
+      if (fields.split !== PRACTICE && !splits.has(fields.split as string)) {
+        fail(`split ${fields.split} is not declared in [splits]`);
+      }
+      split = fields.split === PRACTICE ? undefined : (fields.split as string);
     }
     let own: string[] | null = null;
     if (fields.stages !== undefined) {
@@ -528,7 +554,7 @@ export function parseCases(
       id,
       family,
       group,
-      heldOut: fields.heldOut === true || heldOutIds.has(id),
+      ...(split === undefined ? {} : { split }),
       input: hashText(input),
       key: expected === null ? null : hashText(expected),
       ...(own === null ? {} : { stages: own }),
@@ -560,6 +586,11 @@ export function parseCases(
     cases.push({ record, key: keyOf(record), input, expected, stages: has, parts, context });
   }
   return cases;
+}
+
+/** The split a case is in: practice unless it names another. */
+export function splitOf(testCase: Pick<Case, "record">): string {
+  return testCase.record.split ?? PRACTICE;
 }
 
 /** The stages a check gives a case slots on: its one stage, or those of its stages the case has. */
@@ -609,11 +640,16 @@ export function appliesToAny(
  * working-tree hash leaves them out, since what in them can change a trial is already in the
  * case keys, the variant settings and the evaluation hash.
  */
-export function gradingFiles(config: Pick<Config, "casesPath" | "cases" | "checks">): string[] {
+export function gradingFiles(
+  config: Pick<Config, "casesPath" | "keysPath" | "allCases" | "checks">,
+): string[] {
   const files = new Set([CONFIG_FILE, config.casesPath]);
+  if (config.keysPath !== null) {
+    files.add(config.keysPath);
+  }
   // A case's context files, and each judge's known-answer items with the context files they
   // name, only grade too.
-  for (const testCase of config.cases) {
+  for (const testCase of config.allCases) {
     for (const source of testCase.context?.values() ?? []) {
       files.add(source.path);
     }
@@ -644,7 +680,15 @@ export function gradingFiles(config: Pick<Config, "casesPath" | "cases" | "check
 }
 
 /** Reads `molabel.toml` and the cases it names from a project folder. */
-export function loadConfig(project: string): Config {
+/** The split a command works on when it names none, open to everyone. */
+export const PRACTICE = "practice";
+
+/**
+ * Reads `molabel.toml` and the cases it names, and keeps the cases of one split: `practice`
+ * unless `split` names another. Every split's cases still count toward the evaluation
+ * settings, so trials of every split are comparable.
+ */
+export function loadConfig(project: string, split: string = PRACTICE): Config {
   const file = CONFIG_FILE;
   let text: string;
   try {
@@ -740,8 +784,67 @@ export function loadConfig(project: string): Config {
     variants.push({ name, record, key });
   }
 
-  const heldOutValue = root.held_out ?? [];
-  const heldOutIds = new Set(stringList(heldOutValue, failAt("held_out"), "held_out"));
+  // Each split's access: practice is open, and any other split must be declared.
+  const splits = new Map<string, "open" | "sealed">([[PRACTICE, "open"]]);
+  if (root.splits !== undefined) {
+    if (typeof root.splits !== "object" || root.splits === null || Array.isArray(root.splits)) {
+      fail("splits", 'splits must be a table from a split name to "open" or "sealed"');
+    }
+    for (const [name, access] of Object.entries(root.splits as TomlTable)) {
+      if (!NAME.test(name)) {
+        fail(`splits.${name}`, `split ${JSON.stringify(name)} ${NAME_RULE}`);
+      }
+      if (access !== "open" && access !== "sealed") {
+        fail(`splits.${name}`, `splits.${name} must be "open" or "sealed"`);
+      }
+      if (name === PRACTICE && access !== "open") {
+        fail(`splits.${name}`, "the practice split is always open");
+      }
+      splits.set(name, access as "open" | "sealed");
+    }
+  }
+  if (!splits.has(split)) {
+    throw new LineError(
+      CONFIG_FILE,
+      null,
+      `no split named ${split}; the splits are ${[...splits.keys()].join(", ")}`,
+    );
+  }
+
+  // Keys may live in their own file, one {"id", "key"} object per line.
+  const keysValue = root.keys;
+  if (keysValue !== undefined && (typeof keysValue !== "string" || keysValue === "")) {
+    fail("keys", "keys must be the path of a .jsonl file");
+  }
+  const keysPath = typeof keysValue === "string" ? keysValue : null;
+  const keyed = new Map<string, { key: string; file: string; line: number }>();
+  if (keysPath !== null) {
+    let keysText: string;
+    try {
+      keysText = readFileSync(join(project, keysPath), "utf8");
+    } catch {
+      fail("keys", `cannot read the keys file ${keysPath}`);
+    }
+    for (const [index, line] of (keysText as string).split(/\r?\n/).entries()) {
+      if (line.trim() === "") {
+        continue;
+      }
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        throw new LineError(keysPath, index + 1, "is not a JSON object");
+      }
+      const { id, key } = (entry ?? {}) as { id?: unknown; key?: unknown };
+      if (typeof id !== "string" || id === "" || typeof key !== "string") {
+        throw new LineError(keysPath, index + 1, 'needs "id" and "key" as strings');
+      }
+      if (keyed.has(id)) {
+        throw new LineError(keysPath, index + 1, `gives case ${id} a key twice`);
+      }
+      keyed.set(id, { key, file: keysPath, line: index + 1 });
+    }
+  }
 
   const casesValue = required("cases");
   if (typeof casesValue !== "string" || casesValue === "") {
@@ -754,22 +857,28 @@ export function loadConfig(project: string): Config {
   } catch {
     fail("cases", `cannot read the cases file ${casesFile}`);
   }
-  const cases = parseCases(
+  const allCases = parseCases(
     casesText,
     casesFile,
-    heldOutIds,
+    new Set([...splits.keys()].filter((name) => name !== PRACTICE)),
     stages,
     dirname(join(project, casesFile)),
+    keyed,
   );
-  if (cases.length === 0) {
+  if (allCases.length === 0) {
     fail("cases", `${casesFile} holds no cases`);
   }
-  const ids = new Set(cases.map((entry) => entry.record.id));
-  for (const id of heldOutIds) {
+  const ids = new Set(allCases.map((entry) => entry.record.id));
+  for (const [id, entry] of keyed) {
     if (!ids.has(id)) {
-      fail("held_out", `held_out names ${id}, which is not a case`);
+      throw new LineError(
+        entry.file,
+        entry.line,
+        `names case ${id}, which the cases file does not have`,
+      );
     }
   }
+  const cases = allCases.filter((entry) => splitOf(entry) === split);
 
   const people = root.people ?? "optional";
   if (people !== "none" && people !== "optional") {
@@ -857,6 +966,10 @@ export function loadConfig(project: string): Config {
     link,
     routes,
     casesPath: casesFile,
+    keysPath,
+    split,
+    splits,
+    allCases,
     people,
     mask:
       root.mask === undefined
@@ -865,7 +978,7 @@ export function loadConfig(project: string): Config {
     evaluation: {
       run,
       stages,
-      cases: cases.map((entry) => entry.key).sort(),
+      cases: allCases.map((entry) => entry.key).sort(),
       checks: checks.map((check) => check.key).sort(),
     },
   };

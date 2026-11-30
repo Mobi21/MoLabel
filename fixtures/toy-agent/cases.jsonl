@@ -48,7 +48,7 @@
 {"id":"c48","family":"g11-f1","group":"g11","input":"37 + 25","key":"62"}
 {"id":"c49","family":"g11-f1","group":"g11","input":"73 + 21","key":"94"}
 {"id":"c50","family":"g12-f1","group":"g12","input":"30 + 48","key":"78"}
-{"id":"h1","family":"g01-held1","group":"g01","input":"53 + 37","key":"90","heldOut":true}
-{"id":"h2","family":"g02-held2","group":"g02","input":"30 + 68","key":"98","heldOut":true}
-{"id":"h3","family":"g03-held3","group":"g03","input":"17 + 30","key":"47","heldOut":true}
-{"id":"h4","family":"g04-held4","group":"g04","input":"29 + 60","key":"89","heldOut":true}
+{"id":"h1","family":"g01-held1","group":"g01","input":"53 + 37","key":"90","split":"test"}
+{"id":"h2","family":"g02-held2","group":"g02","input":"30 + 68","key":"98","split":"test"}
+{"id":"h3","family":"g03-held3","group":"g03","input":"17 + 30","key":"47","split":"test"}
+{"id":"h4","family":"g04-held4","group":"g04","input":"29 + 60","key":"89","split":"test"}

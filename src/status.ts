@@ -1,7 +1,7 @@
-import type { Config } from "./config.ts";
+import { type Config, PRACTICE } from "./config.ts";
 import type { DoctorResult } from "./doctor.ts";
 import { isJudge, judgeStatus, UNCHECKED } from "./judge.ts";
-import { type ClaimDecision, claimHeadline, type Report } from "./report.ts";
+import { type ClaimDecision, claimHeadline, openedText, type Report } from "./report.ts";
 import type { Store } from "./store.ts";
 
 /**
@@ -273,7 +273,25 @@ export function projectStatus(input: StatusInput): Status {
     name: claim.name,
     line: claimHeadline(claim, report),
   }));
-  return { v: 1, final: blockers.length === 0, blockers, notes, claims };
+  for (const entry of report.sealed ?? []) {
+    notes.push(`${openedText(entry)[0]?.toUpperCase()}${openedText(entry).slice(1)}.`);
+  }
+  // A command for another split names it. On a sealed split no command is given: opening it
+  // again is a person's decision, never a step to follow.
+  const split = report.split;
+  const sealed = config.splits.get(split) === "sealed";
+  const placed = blockers.map((blocker) =>
+    split === PRACTICE || blocker.next === null
+      ? blocker
+      : sealed
+        ? {
+            ...blocker,
+            message: `${blocker.message} Split ${split} is sealed, so no command is given: a person decides whether to open it again.`,
+            next: null,
+          }
+        : { ...blocker, next: [...blocker.next, "--split", split] },
+  );
+  return { v: 1, final: placed.length === 0, blockers: placed, notes, claims };
 }
 
 /** `status` as lines: one per blocker with its command, or the final results. */

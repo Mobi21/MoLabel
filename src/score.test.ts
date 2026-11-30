@@ -11,7 +11,7 @@ import { count, makeReport, reportText } from "./report.ts";
 import { Store } from "./store.ts";
 
 test("a store and config with no score or na keep their pinned keys and report", async () => {
-  // Pinned: a store and config that use neither scores nor "na" hold 339 records, with these
+  // Pinned: a store and config that use neither scores nor "na" hold 335 records, with these
   // digests of their sorted keys and of the report text. A change here moves stored keys.
   const { keys, report } = await fixtureReference({
     loadConfig,
@@ -24,14 +24,14 @@ test("a store and config with no score or na keep their pinned keys and report",
     keyOf,
     Store,
   });
-  assert.equal(keys.length, 339);
+  assert.equal(keys.length, 335);
   assert.equal(
     hashText(keys.join("\n")),
-    "2042c34e930eacec12b54b6b8b2b8562937e934513ee3022c9342f012bb2898a",
+    "f01c2a033e24cd0354a9ed807741a079e5dc4a05d8a0c2dbf3b7b20b81729ee0",
   );
   assert.equal(
     hashText(report),
-    "786a28903f1d8792ff15bd2c0a01d704102ecbd38974534d61ed80d7cdd4d374",
+    "88209c4346d02ea0500400cc671f86980758d5c1fbe767b57af518ac3b077663",
   );
 });
 

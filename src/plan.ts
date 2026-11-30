@@ -40,8 +40,6 @@ export interface Plan {
   readonly evaluation: Hash;
   readonly variants: readonly Variant[];
   readonly cases: readonly Case[];
-  /** Held-out cases left out because the run was not asked to include them. */
-  readonly heldOutLeftOut: number;
   readonly trials: TrialCounts;
   readonly tasks: readonly Task[];
 }
@@ -85,10 +83,11 @@ export function finishedTrials<T extends { readonly key: Hash; readonly record: 
 export function makePlan(
   config: Config,
   stored: readonly TrialRecord[],
-  options: { readonly heldOut: boolean; readonly discarded: ReadonlySet<Hash> },
+  options: { readonly discarded: ReadonlySet<Hash> },
 ): Plan {
   const evaluation = evaluationHash(config.evaluation);
-  const cases = config.cases.filter((entry) => options.heldOut || !entry.record.heldOut);
+  // The config holds one split's cases, so a plan is of one split.
+  const cases = config.cases;
 
   const attempts = new Map<string, { latest: number; finished: boolean; failed: number }>();
   for (const trial of stored) {
@@ -154,7 +153,6 @@ export function makePlan(
     evaluation,
     variants: config.variants,
     cases,
-    heldOutLeftOut: config.cases.length - cases.length,
     trials: { total, done, toRun: total - done - toRetry - exhausted, toRetry, exhausted },
     tasks,
   };

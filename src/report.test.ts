@@ -65,6 +65,9 @@ function config(claims: string): string {
     'cases = "cases.jsonl"',
     'stages = ["answer"]',
     "",
+    "[splits]",
+    'test = "sealed"',
+    "",
     "[variants.careful]",
     "carry = true",
     "",
@@ -96,7 +99,7 @@ test("report prints each variant's pass rate, and --json carries the same number
     assert.match(before, /4 slots have no verdict/);
     await cli(directory, "grade");
     const text = await cli(directory, "report");
-    assert.match(text, /^Plan [0-9a-f]{12}: 2 variants \(careful, sloppy\), 2 cases \(1 held out/);
+    assert.match(text, /^Plan [0-9a-f]{12}: 2 variants \(careful, sloppy\), 2 cases\n/);
     assert.match(text, /careful +2\/2 +100\.0% +0\/2 0\.0% +100\.0% +100\.0% +2\/2/);
     assert.match(text, /sloppy +1\/2 +50\.0% +0\/2 0\.0% +50\.0% +50\.0% +2\/2/);
     const report: Report = JSON.parse(await cli(directory, "report", "--json"));
@@ -116,17 +119,24 @@ test("report prints each variant's pass rate, and --json carries the same number
   });
 });
 
-test("held-out cases are left out of the report unless --held-out is given", async () => {
+test("a report reads one split: practice unless --split names another", async () => {
   await withProject(project(), async (directory) => {
-    await cli(directory, "run", "--go", "--held-out");
+    await cli(directory, "run", "--go");
+    await cli(directory, "run", "--go", "--split", "test", "--unseal");
     await cli(directory, "grade");
-    const plain: Report = JSON.parse(await cli(directory, "report", "--json"));
-    const held: Report = JSON.parse(await cli(directory, "report", "--json", "--held-out"));
-    assert.equal(plain.checks[0]?.variants[0]?.slots, 2);
-    assert.equal(held.checks[0]?.variants[0]?.slots, 3);
-    assert.equal(held.checks[0]?.variants[0]?.yes, 3);
-    assert.equal(plain.measurements[0]?.variants[0]?.trials, 2);
-    assert.equal(held.measurements[0]?.variants[0]?.trials, 3);
+    await cli(directory, "grade", "--split", "test", "--unseal");
+    const practice: Report = JSON.parse(await cli(directory, "report", "--json"));
+    const sealed: Report = JSON.parse(
+      await cli(directory, "report", "--json", "--split", "test", "--unseal"),
+    );
+    assert.equal(practice.split, "practice");
+    assert.equal(practice.checks[0]?.variants[0]?.slots, 2);
+    assert.equal(sealed.split, "test");
+    assert.equal(sealed.checks[0]?.variants[0]?.slots, 1);
+    assert.equal(practice.measurements[0]?.variants[0]?.trials, 2);
+    assert.equal(sealed.measurements[0]?.variants[0]?.trials, 1);
+    // The run and the grade opened the sealed split before the practice report, which says so.
+    assert.deepEqual(practice.sealed, [{ split: "test", opened: 2 }]);
   });
 });
 
@@ -314,7 +324,7 @@ test("a look another report stores between this report's read and its lock is co
         writeFileSync(join(directory, "cases.jsonl"), wideCases(10));
         const other = new Store(folder);
         try {
-          const made = makeReport(loadConfig(directory), other, { heldOut: false });
+          const made = makeReport(loadConfig(directory), other);
           assert.equal(made.toRecord.length, 1);
           other.commit({ records: made.toRecord });
         } finally {

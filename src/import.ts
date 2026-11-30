@@ -4,6 +4,7 @@ import {
   type Check,
   type Config,
   checkApplies,
+  splitOf,
   type Variant,
 } from "./config.ts";
 import { importedGrader, type Wanted, wantedVerdicts } from "./grade.ts";
@@ -167,8 +168,17 @@ export function importVerdicts(
     };
     const source = text("source");
     const caseId = text("case");
+    // A row is placed in the split the import names, never in another: a case of another
+    // split is refused, so a file cannot fill a sealed split by accident.
+    const elsewhere = config.allCases.find((entry) => entry.record.id === caseId);
     const testCase =
-      cases.get(caseId) ?? fail(line, `names case ${caseId}, which the cases file does not have`);
+      cases.get(caseId) ??
+      fail(
+        line,
+        elsewhere === undefined
+          ? `names case ${caseId}, which the cases file does not have`
+          : `names case ${caseId}, which is in split ${splitOf(elsewhere)}: import it with --split ${splitOf(elsewhere)}`,
+      );
     const variantName = text("variant");
     const variant =
       variants.get(variantName) ??
@@ -309,13 +319,9 @@ export function importVerdicts(
     ...storedTrials.map((entry) => entry.record),
     ...[...slots.values()].map((slot) => slot.trial),
   ];
-  // What run --go stores when it starts: the cases, variants and claims, and the plan with its
-  // run record. Import has no --held-out flag, so it also saves the plan with held-out cases
-  // when the file fills a held-out case, which `report --held-out` reads.
-  const heldOut = [...slots.values()].some((slot) => slot.case.record.heldOut);
-  const plans = (heldOut ? [false, true] : [false]).map((withHeldOut) =>
-    makePlan(config, allTrials, { heldOut: withHeldOut, discarded }),
-  );
+  // What run --go stores when it starts: the cases, variants and claims, and the plan of the
+  // split with its run record.
+  const plans = [makePlan(config, allTrials, { discarded })];
   const contents: string[] = [];
   for (const entry of config.cases) {
     contents.push(entry.input);

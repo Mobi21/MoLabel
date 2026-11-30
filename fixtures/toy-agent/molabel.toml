@@ -8,6 +8,10 @@ measurements = "usage"
 concurrency = 1
 timeout = 30
 
+# The test split is kept for a final check: opening it needs --split test --unseal.
+[splits]
+test = "sealed"
+
 [variants.careful]
 carry = true
 

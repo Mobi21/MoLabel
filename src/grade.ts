@@ -704,7 +704,6 @@ export async function grade(
         check,
         config,
         store.list("trial").map((entry) => entry.record),
-        false,
       )
     ) {
       return {

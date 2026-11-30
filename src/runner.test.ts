@@ -34,7 +34,7 @@ async function runAgent(
       try {
         const config = loadConfig(directory);
         await runPlan(
-          makePlan(config, [], { heldOut: false, discarded: new Set() }),
+          makePlan(config, [], { discarded: new Set() }),
           config,
           () => ({ project: directory, failureNote: null }),
           store,
@@ -155,7 +155,7 @@ test("a command that cannot start is stored as failed", async () => {
       try {
         const config = loadConfig(directory);
         await runPlan(
-          makePlan(config, [], { heldOut: false, discarded: new Set() }),
+          makePlan(config, [], { discarded: new Set() }),
           config,
           () => ({ project: directory, failureNote: null }),
           store,
@@ -188,11 +188,11 @@ ${WRITE_ANSWER}`;
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        const first = makePlan(config, [], { heldOut: false, discarded: new Set() });
+        const first = makePlan(config, [], { discarded: new Set() });
         await runPlan(first, config, () => ({ project: directory, failureNote: null }), store);
         writeFileSync(join(directory, "fixed"), "");
         const stored = store.list("trial").map((entry) => entry.record);
-        const second = makePlan(config, stored, { heldOut: false, discarded: new Set() });
+        const second = makePlan(config, stored, { discarded: new Set() });
         assert.deepEqual(second.trials, { total: 4, done: 0, toRun: 0, toRetry: 4, exhausted: 0 });
         assert.equal(second.key, first.key);
         await runPlan(second, config, () => ({ project: directory, failureNote: null }), store);
@@ -241,7 +241,7 @@ writeFileSync(join(process.argv[2], process.env.MOLABEL_CASE + "-" + process.env
       try {
         const config = loadConfig(directory);
         await runPlan(
-          makePlan(config, [], { heldOut: false, discarded: new Set() }),
+          makePlan(config, [], { discarded: new Set() }),
           config,
           () => ({ project: directory, failureNote: null }),
           store,
@@ -288,7 +288,7 @@ writeFileSync(join(process.env.MOLABEL_OUTPUT, "answer"), "x");
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        const plan = makePlan(config, [], { heldOut: false, discarded: new Set() });
+        const plan = makePlan(config, [], { discarded: new Set() });
         let stored = 0;
         const run = runPlan(
           plan,
@@ -329,7 +329,7 @@ test("a place that cannot run fails every trial with its reason and runs nothing
       const store = new Store(join(directory, ".molabel"));
       try {
         const config = loadConfig(directory);
-        const plan = makePlan(config, [], { heldOut: false, discarded: new Set() });
+        const plan = makePlan(config, [], { discarded: new Set() });
         const ran = await runPlan(
           plan,
           config,

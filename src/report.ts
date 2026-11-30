@@ -5,6 +5,7 @@ import {
   type Config,
   checkApplies,
   OWN_MEASUREMENT,
+  PRACTICE,
   type Variant,
 } from "./config.ts";
 import { wantedVerdict, wantedVerdicts } from "./grade.ts";
@@ -167,7 +168,11 @@ export interface Report {
   readonly plan: Hash;
   /** Whether a `run --go` saved this plan. */
   readonly planSaved: boolean;
-  readonly cases: { readonly included: number; readonly heldOutLeftOut: number };
+  /** The split this report is of. */
+  readonly split: string;
+  readonly cases: { readonly included: number };
+  /** Each sealed split and how many times a command opened it. Only when one is declared. */
+  readonly sealed?: readonly { readonly split: string; readonly opened: number }[];
   /** What keeps the plan from being finished: trials to run or retry, and slots to grade. */
   readonly unfinished: {
     readonly trials: number;
@@ -371,27 +376,45 @@ export function evaluationDifference(
   return `${left.variant} and ${right.variant} ran under different evaluation settings: ${which}`;
 }
 
+/** Each sealed split the config declares, and how many times a command opened it. */
+export function sealedSplits(
+  config: Pick<Config, "splits">,
+  store: Store | null,
+): { split: string; opened: number }[] {
+  const openings = store?.list("unseal") ?? [];
+  return [...config.splits]
+    .filter(([, access]) => access === "sealed")
+    .map(([split]) => ({
+      split,
+      opened: openings.filter((entry) => entry.record.split === split).length,
+    }));
+}
+
+/** How a sealed split's openings read, in status and the report. */
+export function openedText(entry: { split: string; opened: number }): string {
+  return `sealed split ${entry.split} was opened ${entry.opened} ${entry.opened === 1 ? "time" : "times"}`;
+}
+
 /**
  * Pass rates per variant and check, the mean of each measurement per variant, and a decision
  * for each claim. It only reads; the final results it reaches for the first time are in
- * `toRecord`, for the command to store. Held-out cases are left out unless `heldOut` is set.
+ * `toRecord`, for the command to store. It reads the config's one split: its plan, its trials
+ * and its looks.
  *
  * The decision pairs slots of the plan a run saved, read from the store, so the expected slots
  * are the ones the run set out to fill. The plan used is the one the config gives now: its
  * key covers its slots, so when it is stored the stored slots are these slots.
  */
-export function makeReport(
-  config: Config,
-  store: Store | null,
-  options: { readonly heldOut: boolean },
-): Report {
+export function makeReport(config: Config, store: Store | null): Report {
   const trials = store?.list("trial") ?? [];
   const discarded = discardedTrials(store);
   const plan = makePlan(
     config,
     trials.map((entry) => entry.record),
-    { heldOut: options.heldOut, discarded },
+    { discarded },
   );
+  // A look belongs to its split: one on practice is never counted on another split.
+  const lookSplit = config.split === PRACTICE ? undefined : config.split;
   const saved = store?.get("plan", plan.key);
   const finished = finishedTrials(trials, plan.evaluation, discarded);
   const verdicts = new Map((store?.list("verdict") ?? []).map((entry) => [entry.key, entry]));
@@ -531,7 +554,6 @@ export function makeReport(
           check,
           config,
           trials.map((entry) => entry.record),
-          options.heldOut,
         )
       ) {
         return [
@@ -810,7 +832,10 @@ export function makeReport(
     // Every look at this check and ordered pair of variants counts, whatever grader or plan
     // it was made under.
     const comparison = (record: DecisionRecord): boolean =>
-      record.check === check.key && record.left === left.key && record.right === right.key;
+      record.check === check.key &&
+      record.left === left.key &&
+      record.right === right.key &&
+      record.split === lookSplit;
     // A look is reused only when it was decided from exactly what this report read: the slot
     // values and which verdicts gave them. A rerun trial, an edited part, a regrade against
     // changed material or a corrected answer changes `read` and so makes a new look, even
@@ -837,6 +862,7 @@ export function makeReport(
         evaluation: plan.evaluation,
         evidence,
         read,
+        ...(lookSplit === undefined ? {} : { split: lookSplit }),
       });
     }
     const decision: Decision = decideFrom(evidence, {
@@ -910,7 +936,9 @@ export function makeReport(
   return {
     plan: plan.key,
     planSaved: store?.has("plan", plan.key) ?? false,
-    cases: { included: plan.cases.length, heldOutLeftOut: plan.heldOutLeftOut },
+    split: config.split,
+    cases: { included: plan.cases.length },
+    ...(sealedSplits(config, store).length === 0 ? {} : { sealed: sealedSplits(config, store) }),
     unfinished,
     ...(imported.size === 0 ? {} : { imported: [...imported.values()] }),
     trialCounts: {
@@ -1092,11 +1120,13 @@ export function reportText(
     );
   }
   const names = config.variants.map((variant) => variant.name).join(", ");
-  const heldOut =
-    report.cases.heldOutLeftOut > 0 ? ` (${report.cases.heldOutLeftOut} held out, left out)` : "";
+  const ofSplit = report.split === PRACTICE ? "" : ` of split ${report.split}`;
   lines.push(
-    `Plan ${short(report.plan)}: ${config.variants.length} variants (${names}), ${report.cases.included} cases${heldOut}`,
+    `Plan ${short(report.plan)}: ${config.variants.length} variants (${names}), ${report.cases.included} cases${ofSplit}`,
   );
+  for (const entry of report.sealed ?? []) {
+    lines.push(`${openedText(entry)[0]?.toUpperCase()}${openedText(entry).slice(1)}.`);
+  }
   for (const entry of report.imported ?? []) {
     lines.push(
       `Imported: ${entry.trials} trials of ${entry.variant} from ${entry.source}, graded there; MoLabel ran none of them.`,
