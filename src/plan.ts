@@ -128,7 +128,8 @@ export function makePlan(
         }
       }
       // A check on several stages has a slot on each of them the case has.
-      for (const check of config.checks) {
+      // A second judge gets no slot: its verdicts feed an agreement figure, never a claim.
+      for (const check of config.checks.filter((entry) => !config.secondJudges.has(entry.name))) {
         for (const stage of checkStages(check, entry)) {
           slots.push({ family, case: entry.key, n, stage, check: check.key });
         }

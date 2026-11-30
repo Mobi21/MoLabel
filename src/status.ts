@@ -279,6 +279,18 @@ export function projectStatus(input: StatusInput): Status {
     name: claim.name,
     line: claimHeadline(claim, report),
   }));
+  // A second judge gates nothing, so its check and its grading are notes, never blockers.
+  for (const entry of report.secondJudges) {
+    if (entry.status !== null) {
+      notes.push(
+        `The second judge ${entry.second} of check ${entry.first} is not asked until it passes its check (${entry.status}); molabel calibrate checks it.`,
+      );
+    } else if (entry.pending > 0) {
+      notes.push(
+        `${entry.pending} sampled items wait for the second judge ${entry.second} of check ${entry.first}; molabel grade asks it.`,
+      );
+    }
+  }
   for (const entry of report.sealed ?? []) {
     notes.push(`${openedText(entry)[0]?.toUpperCase()}${openedText(entry).slice(1)}.`);
   }

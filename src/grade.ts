@@ -32,6 +32,7 @@ import {
   type GraderRecord,
   type Hash,
   hashJson,
+  hashText,
   type Json,
   keyOf,
   type MeasurementRecord,
@@ -133,6 +134,35 @@ function withSource(check: Check, testCase: Case, context: Hash | null): Hash | 
     return context;
   }
   return hashJson({ context, source: "hash" in source ? source.hash : { missing: source.error } });
+}
+
+/**
+ * Whether an item is in a second judge's sample: the first 8 hex digits of the SHA-256 of
+ * "molabel sample " and the item's identity, read as a number and divided by 2^32, fall below
+ * `share`. The answer depends on the item alone, so a rerun, a resume or an added case never
+ * changes it, and a smaller share's sample lies inside a larger one's.
+ */
+/** A second judge's share: the sample its first judge sets. */
+export function sampleOf(config: Pick<Config, "checks" | "secondJudges">, second: Check): number {
+  const first = config.checks.find((entry) => entry.name === config.secondJudges.get(second.name));
+  return first?.test.type === "judge" ? first.test.sample : 1;
+}
+
+export function inSample(identity: string, share: number): boolean {
+  if (share >= 1) {
+    return true;
+  }
+  const value = Number.parseInt(hashText(`molabel sample ${identity}`).slice(0, 8), 16) / 2 ** 32;
+  return value < share;
+}
+
+/**
+ * The identity of the item a verdict answers, the same for both judges of a pair: the outputs,
+ * the context, the part and the stage, without the check or the grader.
+ */
+export function itemIdentity(wanted: Wanted): string {
+  const { outputs, context, part, stage } = wanted.verdict;
+  return hashJson({ outputs: [...outputs], context, part: part ?? null, stage: stage ?? null });
 }
 
 /**
@@ -767,7 +797,14 @@ export async function grade(
       // context, is still stored.
       const unasked = refused.has(check.name);
       const missingParts: Wanted[] = [];
-      for (const verdict of wantedVerdicts(check, trial, testCase)) {
+      // A second judge is asked only about the items in its sample.
+      const share =
+        config.secondJudges.has(check.name) && check.test.type === "judge"
+          ? sampleOf(config, check)
+          : 1;
+      for (const verdict of wantedVerdicts(check, trial, testCase).filter(
+        (entry) => share >= 1 || inSample(itemIdentity(entry), share),
+      )) {
         if (store.has("verdict", verdict.key)) {
           counts.alreadyStored += 1;
         } else {
