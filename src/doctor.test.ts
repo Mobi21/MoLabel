@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCli } from "./cli.ts";
-import { DOCTOR_CACHE_ENV, doctor, doctorText, routesToCheck, suggest } from "./doctor.ts";
+import {
+  cachedDoctor,
+  DOCTOR_CACHE_ENV,
+  doctor,
+  doctorText,
+  routesToCheck,
+  suggest,
+} from "./doctor.ts";
 import { DEFAULT_ROUTE_TIMEOUT_S, DEFAULT_ROUTES } from "./routes/index.ts";
 import type { RouteSettings, RouteType } from "./routes/types.ts";
 
@@ -156,5 +163,30 @@ test("doctor never prints a key, in its table or as JSON", async () => {
       ],
     );
     assert.deepEqual(parsed.unusedKeys, ["OPENROUTER_API_KEY"]);
+  });
+});
+
+test("adding or changing another route preserves the checked route", async () => {
+  await withFolder(async (folder) => {
+    const script = join(folder, "ready.json");
+    writeFileSync(script, JSON.stringify({ replies: [{ text: "ready" }] }));
+    const primary = fake("primary", script),
+      secondary = fake("second", script);
+    const env = { [DOCTOR_CACHE_ENV]: join(folder, "cache.json") };
+    await doctor({ routes: [primary], env });
+    assert.deepEqual(
+      cachedDoctor([primary, secondary], env)?.rows.map((row) => row.name),
+      ["primary"],
+    );
+    rmSync(script);
+    const refreshed = await doctor({ routes: [primary, secondary], env });
+    assert.deepEqual(
+      refreshed.rows.map((row) => row.status),
+      ["ready", "not installed"],
+    );
+    assert.deepEqual(
+      cachedDoctor([primary, { ...secondary, model: "changed" }], env)?.rows.map((row) => row.name),
+      ["primary"],
+    );
   });
 });

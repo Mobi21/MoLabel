@@ -92,12 +92,14 @@ export class Store {
   readonly #select: StatementSync;
   readonly #selectKind: StatementSync;
   #temporaries = 0;
+  readonly directory: string;
 
   /**
    * `busyTimeoutMs` is how long a write waits for another process that is writing, before
    * it fails with SQLite's "database is locked".
    */
   constructor(directory: string, options: { readonly busyTimeoutMs?: number } = {}) {
+    this.directory = directory;
     mkdirSync(directory, { recursive: true });
     this.#objects = join(directory, "objects");
     mkdirSync(this.#objects, { recursive: true });

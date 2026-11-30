@@ -122,6 +122,7 @@ const JUDGE_KEYS = new Set([
   "known_pass",
   "known_min",
   "agrees_with",
+  "sample",
   "parts",
   "context",
   "quote",
@@ -241,10 +242,16 @@ export interface JudgeTest {
   readonly known: string | null;
   readonly pass: PassRule;
   /**
-   * A pass or fail person check on the same stage that this judge should agree with. The report
-   * says how often it does. It does not change the judge's answers, so it is not in its identity.
+   * A check this judge should agree with: a pass or fail person check on the same stage, or a
+   * second judged check that answers the same items. The report says how often they agree. It
+   * does not change this judge's answers, so it is not in its identity.
    */
   readonly agreesWith: string | null;
+  /**
+   * For a second judge: the share of items, from 0 to 1, it is asked about. An item is in the
+   * sample by a hash of its identity, so the same items stay sampled. 1 when not set.
+   */
+  readonly sample: number;
   /** Whether the judge is shown the case's context for the stage. */
   readonly context: boolean;
   /** Whether a "yes" must quote the output, and the quote must be found in it. */
@@ -306,6 +313,8 @@ export interface Config {
   readonly variants: readonly Variant[];
   readonly cases: readonly Case[];
   readonly checks: readonly Check[];
+  /** Checks that own plan slots and can be measured by claims. */
+  readonly primaryChecks: readonly Check[];
   readonly claims: readonly Claim[];
   /** Hash of the claims as read, so comments and table order do not change it. */
   readonly claimsFile: Hash;
@@ -327,6 +336,8 @@ export interface Config {
   readonly splits: ReadonlyMap<string, "open" | "sealed">;
   /** The cases of every split, for what must see them all, such as import diagnostics and code hashing. */
   readonly allCases: readonly Case[];
+  /** Each second judge's name, with the name of the first judge whose agrees_with names it. */
+  readonly secondJudges: ReadonlyMap<string, string>;
   /** The model routes `[routes.<name>]` names. Running and code checks never use them. */
   readonly routes: readonly RouteSettings[];
   /**
@@ -588,6 +599,17 @@ export function parseCases(
   return cases;
 }
 
+/** A check's raw table from `[checks]`, or undefined. */
+function table(checks: TomlValue | undefined, name: string): TomlTable | undefined {
+  if (typeof checks !== "object" || checks === null || Array.isArray(checks)) {
+    return undefined;
+  }
+  const found = (checks as TomlTable)[name];
+  return typeof found === "object" && found !== null && !Array.isArray(found)
+    ? (found as TomlTable)
+    : undefined;
+}
+
 /** The split a case is in: practice unless it names another. */
 export function splitOf(testCase: Pick<Case, "record">): string {
   return testCase.record.split ?? PRACTICE;
@@ -642,18 +664,24 @@ export function appliesToAny(
  */
 export function gradingFiles(
   config: Pick<Config, "casesPath" | "keysPath" | "allCases" | "checks">,
+  known = knownAnswerFiles(config),
 ): string[] {
-  const files = new Set([CONFIG_FILE, config.casesPath]);
+  const files = new Set([CONFIG_FILE, config.casesPath, ...known]);
   if (config.keysPath !== null) {
     files.add(config.keysPath);
   }
-  // A case's context files, and each judge's known-answer items with the context files they
-  // name, only grade too.
+  // Context files affect grading on their cases.
   for (const testCase of config.allCases) {
     for (const source of testCase.context?.values() ?? []) {
       files.add(source.path);
     }
   }
+  return [...files];
+}
+
+/** Calibration fixtures and their referenced context files, for every judge. */
+export function knownAnswerFiles(config: Pick<Config, "checks">): string[] {
+  const files = new Set<string>();
   for (const check of config.checks) {
     if (check.test.type !== "judge" || check.test.known === null) {
       continue;
@@ -898,11 +926,54 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
     variants.map((variant) => variant.name),
     fail,
   );
+  // Each second judge, by name, with the first judge whose agrees_with names it.
+  const secondJudges = new Map<string, string>();
   for (const check of checks) {
-    if (check.test.type !== "judge" || check.test.agreesWith === null) {
+    if (check.test.type !== "judge") {
       continue;
     }
-    const other = checks.find((entry) => entry.name === (check.test as JudgeTest).agreesWith);
+    const test = check.test as JudgeTest;
+    const at = `checks.${check.name}.agrees_with`;
+    const other = checks.find((entry) => entry.name === test.agreesWith);
+    if (test.agreesWith === null || other?.test.type !== "judge") {
+      if (table(root.checks, check.name)?.sample !== undefined) {
+        fail(
+          `checks.${check.name}.sample`,
+          `checks.${check.name}.sample needs agrees_with naming a judged check`,
+        );
+      }
+    }
+    if (test.agreesWith === null) {
+      continue;
+    }
+    if (other?.test.type === "judge") {
+      // The second judge must answer the very items the first does.
+      const second = other.test;
+      const reason =
+        other.name === check.name
+          ? "a judge cannot be its own second judge"
+          : second.agreesWith !== null
+            ? `second judge ${other.name} has agrees_with itself; a second judge agrees with no other`
+            : JSON.stringify(other.stages ?? other.stage) !==
+                JSON.stringify(check.stages ?? check.stage)
+              ? `second judge ${other.name} must read the same stage or stages as checks.${check.name}`
+              : other.parts !== check.parts
+                ? `second judge ${other.name} must grade the same parts as checks.${check.name}`
+                : second.key !== test.key
+                  ? `second judge ${other.name} must show the key as checks.${check.name} does`
+                  : second.context !== test.context || second.quote !== test.quote
+                    ? `second judge ${other.name} must have the same context and quote settings as checks.${check.name}`
+                    : null;
+      if (reason !== null) {
+        fail(at, `${at}: ${reason}`);
+      }
+      const owner = secondJudges.get(other.name);
+      if (owner !== undefined) {
+        fail(at, `${at}: second judge ${other.name} already belongs to ${owner}`);
+      }
+      secondJudges.set(other.name, check.name);
+      continue;
+    }
     if (
       other === undefined ||
       other.test.type !== "person" ||
@@ -910,8 +981,14 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
       other.stage !== check.stage
     ) {
       fail(
-        `checks.${check.name}.agrees_with`,
-        "agrees_with must name a pass or fail person check on the same stage",
+        at,
+        "agrees_with must name a judged check, or a pass or fail person check on the same stage",
+      );
+    }
+    if (check.parts !== null) {
+      fail(
+        at,
+        "agrees_with a person compares whole outputs, so it cannot be set on a check with parts",
       );
     }
   }
@@ -921,7 +998,14 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
     new Set(variants.map((variant) => variant.name)),
     fail,
   );
+  const primaryChecks = checks.filter((check) => !secondJudges.has(check.name));
   for (const claim of claims.claims) {
+    if (secondJudges.has(claim.record.measure)) {
+      fail(
+        `claims.${claim.name}.measure`,
+        `measure ${claim.record.measure} is a second judge, whose verdicts never count toward a claim`,
+      );
+    }
     const check = checks.find((entry) => entry.name === claim.record.measure);
     const shown = check?.test.type === "person" ? check.test.variants : null;
     if (shown !== null && shown !== undefined) {
@@ -975,6 +1059,8 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
     split,
     splits,
     allCases,
+    secondJudges,
+    primaryChecks,
     people,
     mask:
       root.mask === undefined
@@ -984,7 +1070,7 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
       run,
       stages,
       cases: cases.map((entry) => entry.key).sort(),
-      checks: checks.map((check) => check.key).sort(),
+      checks: primaryChecks.map((check) => check.key).sort(),
     },
   };
 }
@@ -1341,11 +1427,9 @@ function parseJudgeCheck(
     fail(at("agrees_with"), "agrees_with must name a person check");
   }
   const parts = typeof table.parts === "string" ? table.parts : null;
-  if (parts !== null && agreesWith !== undefined) {
-    fail(
-      at("agrees_with"),
-      "agrees_with compares whole outputs, so it cannot be set on a check with parts",
-    );
+  const sample = table.sample ?? 1;
+  if (typeof sample !== "number" || !(sample >= 0 && sample <= 1)) {
+    fail(at("sample"), `${path}.sample must be a share from 0 to 1`);
   }
   for (const flag of ["context", "quote"] as const) {
     if (table[flag] !== undefined && typeof table[flag] !== "boolean") {
@@ -1358,6 +1442,7 @@ function parseJudgeCheck(
     context: withContext,
     quote: withQuote,
     agreesWith: typeof agreesWith === "string" ? agreesWith : null,
+    sample: sample as number,
     type: "judge",
     key: table.key === true,
     route,

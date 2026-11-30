@@ -9,7 +9,14 @@ import {
   type Variant,
 } from "./config.ts";
 import { personItemCases } from "./gold.ts";
-import { splitContext, wantedVerdict, wantedVerdicts } from "./grade.ts";
+import {
+  gradedTrials,
+  inSample,
+  itemIdentity,
+  splitContext,
+  wantedVerdict,
+  wantedVerdicts,
+} from "./grade.ts";
 import { isJudge, judgeNeeded, judgeStatus, statusText } from "./judge.ts";
 import {
   isPerson,
@@ -33,6 +40,7 @@ import {
   RUNNER_PROTOCOL,
   type VerdictValue,
 } from "./records.ts";
+import { pendingLimits } from "./second-judge-limits.ts";
 import {
   type Bounds,
   type Decision,
@@ -261,6 +269,33 @@ export interface Report {
     }[];
     readonly same: number;
     readonly cannotSay: number;
+  }[];
+  /**
+   * For each judge whose agrees_with names a second judge: how often the two agree on the sampled
+   * items of this split's finished trials MoLabel ran.
+   */
+  readonly secondJudges?: readonly {
+    readonly first: string;
+    readonly second: string;
+    readonly usageLimit?: string;
+    /** The share of items in the sample. */
+    readonly sample: number;
+    /** Items in the sample. */
+    readonly sampled: number;
+    /** Sampled items both judges answered yes or no. */
+    readonly compared: number;
+    readonly agreed: number;
+    readonly interval: Bounds | null;
+    readonly firstYesSecondNo: number;
+    readonly firstNoSecondYes: number;
+    /** Sampled items either judge answered unknown, so not compared. */
+    readonly unknown: number;
+    /** Sampled items either judge answered "does not apply", so not compared. */
+    readonly notApplicable: number;
+    /** Sampled items one judge or both have not answered yet. */
+    readonly pending: number;
+    /** How the second judge was checked, when it has not passed: it is not asked until it has. */
+    readonly status: string | null;
   }[];
   /** For each judge with agrees_with: how often its verdict matches a person's on the same output. */
   readonly agreement: readonly {
@@ -598,7 +633,8 @@ export function makeReport(config: Config, store: Store | null): Report {
   );
   let ungraded = 0;
   const forPerson = new Map<string, number>();
-  const checks = config.checks.map((check) => ({
+  // A second judge has no rows of its own: its verdicts appear only in its agreement figure.
+  const checks = config.primaryChecks.map((check) => ({
     name: check.name,
     stage: check.stage,
     ...(check.stages === undefined ? {} : { stages: check.stages }),
@@ -743,6 +779,74 @@ export function makeReport(config: Config, store: Store | null): Report {
         person: person.name,
         ...tally,
         interval: wilson(tally.agreed, tally.compared),
+      },
+    ];
+  });
+
+  // A judge against its second judge, on each sampled item of a finished trial MoLabel ran. The
+  // two judges answer the same items, so their verdicts pair up in order; trials sharing an
+  // output share both verdicts, so each item is counted once.
+  const agreementTrials = config.secondJudges.size ? gradedTrials(config, trials, discarded) : [];
+  const secondJudges = config.primaryChecks.filter(isJudge).flatMap((first) => {
+    const second = config.checks.find((entry) => entry.name === first.test.agreesWith);
+    if (second === undefined || !isJudge(second)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const tally = {
+      sampled: 0,
+      compared: 0,
+      agreed: 0,
+      firstYesSecondNo: 0,
+      firstNoSecondYes: 0,
+      unknown: 0,
+      notApplicable: 0,
+      pending: 0,
+    };
+    const limits = store ? pendingLimits(store, config.split, second) : null;
+    let usageLimit: string | undefined;
+    for (const { trial, case: testCase } of agreementTrials) {
+      const ones = wantedVerdicts(first, trial, testCase);
+      const twos = wantedVerdicts(second, trial, testCase);
+      ones.forEach((one, index) => {
+        const two = twos[index];
+        const identity = itemIdentity(one);
+        if (two === undefined || seen.has(one.key) || !inSample(identity, first.test.sample)) {
+          return;
+        }
+        seen.add(one.key);
+        tally.sampled += 1;
+        const a = verdicts.get(one.key)?.record.value.type;
+        const b = verdicts.get(two.key)?.record.value.type;
+        if (b === undefined) usageLimit ??= limits?.get(two.key);
+        if (a === undefined || b === undefined) {
+          tally.pending += 1;
+        } else if (a === "na" || b === "na") {
+          tally.notApplicable += 1;
+        } else if ((a !== "yes" && a !== "no") || (b !== "yes" && b !== "no")) {
+          tally.unknown += 1;
+        } else {
+          tally.compared += 1;
+          if (a === b) {
+            tally.agreed += 1;
+          } else if (a === "yes") {
+            tally.firstYesSecondNo += 1;
+          } else {
+            tally.firstNoSecondYes += 1;
+          }
+        }
+      });
+    }
+    const checked = judgeOf.get(second.name);
+    return [
+      {
+        first: first.name,
+        second: second.name,
+        ...(usageLimit === undefined ? {} : { usageLimit }),
+        sample: first.test.sample,
+        ...tally,
+        interval: wilson(tally.agreed, tally.compared),
+        status: checked === undefined || checked.passed ? null : checked.status,
       },
     ];
   });
@@ -998,6 +1102,7 @@ export function makeReport(config: Config, store: Store | null): Report {
     toRecord,
     checks,
     picks,
+    ...(secondJudges.length ? { secondJudges } : {}),
     agreement,
     measurements,
   };
@@ -1266,6 +1371,34 @@ export function reportText(
       lines.push(
         `  ${pick.identical} slots had the same output on every variant and count as the same, with no person asked.`,
       );
+    }
+  }
+  for (const entry of report.secondJudges ?? []) {
+    lines.push(
+      "",
+      `Judge ${entry.first} against second judge ${entry.second}, on ${entry.sampled} sampled items (${percent(entry.sample)} of items); it gates nothing`,
+    );
+    if (entry.usageLimit !== undefined)
+      lines.push(`  Second judge ${entry.second} paused at a usage limit: ${entry.usageLimit}.`);
+    if (entry.status !== null) {
+      lines.push(
+        `  Second judge ${entry.second} is not asked until it passes its check: ${entry.status}.`,
+      );
+    }
+    if (entry.compared === 0 || entry.interval === null) {
+      lines.push("  No sampled item has both judges' yes or no yet.");
+    } else {
+      lines.push(
+        `  Agree on ${entry.agreed} of ${entry.compared} items (${percent(entry.interval.estimate)}, 95% Wilson interval ${percent(entry.interval.low)} to ${percent(entry.interval.high)}). First yes where the second said no: ${entry.firstYesSecondNo}. First no where the second said yes: ${entry.firstNoSecondYes}.`,
+      );
+    }
+    const left = [
+      entry.unknown > 0 ? `${entry.unknown} unknown` : null,
+      entry.notApplicable > 0 ? `${entry.notApplicable} not applying` : null,
+      entry.pending > 0 ? `${entry.pending} not answered by both yet` : null,
+    ].filter((part) => part !== null);
+    if (left.length > 0) {
+      lines.push(`  Left out of the comparison: ${left.join(", ")}.`);
     }
   }
   for (const entry of report.agreement) {
