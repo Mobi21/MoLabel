@@ -39,3 +39,4 @@ jobs:
       - run: npm run check:score
       - run: npm run check:stages
       - run: npm run check:parts
+      - run: npm run check:import

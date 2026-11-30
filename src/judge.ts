@@ -30,18 +30,31 @@ export interface JudgeCheck extends Check {
  * Whether a judge must pass its check: its check applies to a case whose verdicts can be asked
  * for. Those are the cases a plan includes, held-out ones only when `heldOut` is set, and any
  * held-out case that already has a trial, since `grade` grades every finished trial. A judge
- * whose check applies to none of them is never asked, so it needs no check. Report, status,
- * grade and calibrate all decide with this one rule.
+ * whose check applies to none of them is never asked, so it needs no check. A judge is never
+ * asked about an imported trial either, so a case whose every slot on every variant is
+ * imported is not askable. Report, status, grade and calibrate all decide with this one rule.
  */
 export function judgeNeeded(
   check: Check,
-  config: Pick<Config, "cases">,
-  trials: readonly Pick<TrialRecord, "case">[],
+  config: Pick<Config, "cases"> & Partial<Pick<Config, "variants" | "trials">>,
+  trials: readonly Pick<TrialRecord, "case" | "variant" | "n" | "source">[],
   heldOut: boolean,
 ): boolean {
   const ran = new Set(trials.map((trial) => trial.case));
+  const variants = new Set((config.variants ?? []).map((variant) => variant.key));
+  const imported = new Map<Hash, Set<string>>();
+  for (const trial of trials) {
+    if (trial.source !== undefined && variants.has(trial.variant)) {
+      const slots = imported.get(trial.case) ?? new Set<string>();
+      slots.add(`${trial.variant} ${trial.n}`);
+      imported.set(trial.case, slots);
+    }
+  }
+  const slotsPerCase = variants.size * (config.trials ?? 1);
   const askable = config.cases.filter(
-    (testCase) => !testCase.record.heldOut || heldOut || ran.has(testCase.key),
+    (testCase) =>
+      (!testCase.record.heldOut || heldOut || ran.has(testCase.key)) &&
+      !(slotsPerCase > 0 && (imported.get(testCase.key)?.size ?? 0) >= slotsPerCase),
   );
   return appliesToAny(check, askable);
 }

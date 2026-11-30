@@ -15,6 +15,7 @@ import {
 import { cachedDoctor, doctor, doctorText, routesToCheck } from "./doctor.ts";
 import { goldLines, goldText } from "./gold.ts";
 import { type GradeSummary, grade, usageTotals } from "./grade.ts";
+import { type ImportSummary, importVerdicts } from "./import.ts";
 import { InitRefused, init, initText } from "./init.ts";
 import {
   type CalibrateResult,
@@ -141,6 +142,7 @@ export interface CliOptions {
 const USAGE = `Usage: molabel [--version] [--help]
        molabel run [--go] [--held-out] [--json]
        molabel grade [--json]
+       molabel import <file> [--json]
        molabel report [--held-out] [--json]
        molabel compare <ref> [--variant <name>] [--held-out] [--json]
        molabel clean
@@ -156,6 +158,8 @@ const USAGE = `Usage: molabel [--version] [--help]
   run             print the plan: what is stored and what is left to run
   run --go        run what is left and store each trial; the same command resumes
   grade           answer the checks that stored trials are missing; runs no trial
+  import <file>   store verdicts graded elsewhere, from JSON Lines rows; refuses the
+                  whole file at the first bad row, and stores nothing twice
   report          each claim's decision, pass rates per variant and check, and
                   measurement means; exits 3 when a claim's final result is worse
   compare <ref>   run the cases on the working tree and on a git ref, grade both, and
@@ -186,6 +190,7 @@ const USAGE = `Usage: molabel [--version] [--help]
 export const FLAGS: Record<string, ReadonlySet<string>> = {
   run: new Set(["--go", "--held-out", "--json"]),
   grade: new Set(["--json"]),
+  import: new Set(["--json"]),
   report: new Set(["--held-out", "--json"]),
   compare: new Set(["--held-out", "--json"]),
   clean: new Set(),
@@ -597,6 +602,53 @@ async function gradeCommand(flags: ReadonlySet<string>, options: CliOptions): Pr
   } finally {
     lock.release();
   }
+}
+
+/** Stores an import file's verdicts under the run lock, so no run or grade reads it half done. */
+function importCommand(file: string, flags: ReadonlySet<string>, options: CliOptions): CliResult {
+  const project = options.cwd;
+  const { config } = loadProject(project);
+  let text: string;
+  try {
+    text = readFileSync(isAbsolute(file) ? file : join(project, file), "utf8");
+  } catch {
+    return {
+      exitCode: EXIT_USAGE,
+      stdout: "",
+      stderr: `molabel: cannot read ${file}
+`,
+    };
+  }
+  const lock = takeRunLock(join(project, STORE_DIR));
+  try {
+    const store = new Store(join(project, STORE_DIR));
+    let summary: ImportSummary;
+    try {
+      summary = importVerdicts(config, store, file, text);
+    } finally {
+      store.close();
+    }
+    const stdout = flags.has("--json")
+      ? `${JSON.stringify(summary, null, 2)}
+`
+      : importText(summary);
+    return { exitCode: EXIT_OK, stdout, stderr: "" };
+  } finally {
+    lock.release();
+  }
+}
+
+function importText(summary: ImportSummary): string {
+  const from = summary.sources
+    .map((entry) => `${entry.trials} trials from ${entry.source}`)
+    .join(", ");
+  const stored =
+    summary.stored.trials === 0 && summary.stored.verdicts === 0
+      ? "nothing new to store: every row was imported before"
+      : `stored ${summary.stored.trials} imported trials and ${summary.stored.verdicts} verdicts`;
+  return `Read ${summary.rows} rows: ${from}; ${stored}. MoLabel ran none of these trials, and grade never grades them.
+Next: molabel report
+`;
 }
 
 /**
@@ -1324,6 +1376,14 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
     return usageError(`unknown argument ${first}`);
   }
   const compare = first === "compare" ? compareArguments(rest) : null;
+  // import takes its file as the first argument.
+  const importFile = first === "import" ? (rest[0] ?? null) : null;
+  if (first === "import") {
+    if (importFile === null || importFile.startsWith("-")) {
+      return usageError("import needs the file to import");
+    }
+    rest.shift();
+  }
   if (typeof compare === "string") {
     return usageError(compare);
   }
@@ -1380,6 +1440,9 @@ export async function runCli(argv: readonly string[], options: CliOptions): Prom
     }
     if (first === "grade") {
       return await gradeCommand(flags, options);
+    }
+    if (importFile !== null) {
+      return importCommand(importFile, flags, options);
     }
     if (first === "report") {
       return reportCommand(flags, options);

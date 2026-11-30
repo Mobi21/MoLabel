@@ -254,6 +254,11 @@ export function projectStatus(input: StatusInput): Status {
     }
   }
 
+  for (const entry of report.imported ?? []) {
+    notes.push(
+      `${entry.trials} trials of ${entry.variant} were imported from ${entry.source}, graded there; MoLabel ran none of them.`,
+    );
+  }
   const claims = report.claims.list.map((claim) => ({
     name: claim.name,
     line: claimHeadline(claim, report),

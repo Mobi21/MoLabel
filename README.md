@@ -52,6 +52,7 @@ molabel run --held-out     include held-out cases
 molabel run --json         the same facts as JSON
 molabel grade              answer the checks the stored trials are missing; runs no trial
 molabel grade --json       the same facts as JSON
+molabel import <file>      store verdicts graded elsewhere, from JSON Lines rows; --json for JSON
 molabel report             each claim's decision, then pass rates and measurement means
 molabel report --held-out  include held-out cases
 molabel report --json      the same facts as JSON
@@ -206,6 +207,24 @@ A judged check can name the person check it should agree with, `agrees_with = "<
 
 The page never receives a variant's name or id, a route, a trial number or a file path. List words to hide in `mask = ["word", ...]` at the top of `molabel.toml`. An output's content can still give its variant away: MoLabel only makes sure it does not say.
 
+## Results graded elsewhere
+
+When another harness already ran and graded your cases, `molabel import <file>` stores its verdicts, so MoLabel decides your claims from them. The file is JSON Lines, one verdict per line:
+
+```
+{"source": "lab-run-7", "case": "c01", "variant": "agent", "repeat": 1, "stage": "answer", "check": "covers", "part": "p3", "value": "yes", "reason": "line 4 says it"}
+```
+
+- `source` names where the verdicts were graded. `case`, `variant`, `stage` and `check` must be names `molabel.toml` and the cases file already have, and `repeat` is the trial number, from 1 to `trials`.
+- `part` is the part id, for a check on parts and only then.
+- `value` is `yes`, `no`, `unknown`, `na` or a number from 0 to 1. `reason` is optional: an unknown verdict's reason, or a note.
+- A row naming anything the config lacks, or a value it cannot read, refuses the whole file with its line number, and nothing is stored.
+- Each repeat of a case on a variant that a file names must have every verdict the config's checks ask of it, since nothing else grades an imported trial. Person checks are not imported.
+
+Importing a file twice stores nothing the second time. A row that disagrees with what an earlier import stored is refused with its line, never overwritten.
+
+A repeat of a case on a variant is filled by `run --go` or by an import, never both, and by one source: an import refuses a repeat MoLabel already ran, and `run --go` counts an imported repeat as done and never runs it again. So you can import one variant's results and run another. MoLabel stores no output for an imported trial, `grade` never grades one, a judge needs no calibration for verdicts it did not give, and `report` and `status` say how many trials were imported and from where. In a git repository an imported trial belongs to the tree it was imported on, like a trial MoLabel ran: after an edit, import the file again.
+
 ## Which models can I use?
 
 `molabel doctor` looks for the model access already on your machine: the OpenCode, Claude and Codex CLIs you are logged in to, Ollama on its usual port, and any route your `molabel.toml` names. It asks each one a one-line question with a 20 second limit and prints a row per route: ready, not installed, not logged in, or error, with the version, the login, the usage limit where the route reports one, how long the question took, and which route it suggests as a judge and which as a fallback. A second `doctor` shows the saved result and when it was checked; `--fresh` checks again. `--json` prints the same facts. Each fresh check costs one small question per ready route.
@@ -256,6 +275,7 @@ npm run check:pick
 npm run check:score
 npm run check:stages
 npm run check:parts
+npm run check:import
 npm run perf:store
 npm run perf:run
 npm run perf:report      # -- 2400 for 24,000 verdicts

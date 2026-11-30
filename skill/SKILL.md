@@ -62,6 +62,8 @@ In a git repository, `molabel compare main` (or any ref) runs the cases on the w
 
 In CI, `molabel gate` fails when a claim's final result is worse. `molabel gate --strict` also fails when the evaluation did not complete.
 
+When another harness already graded the cases, write its verdicts as JSON Lines rows of `source`, `case`, `variant`, `repeat`, `stage`, `check`, `part` (for a check on parts), `value` (`yes`, `no`, `unknown`, `na` or 0 to 1) and an optional `reason`, and run `molabel import <file>`. A bad row refuses the whole file with its line; fix the row, never the config, to make it pass.
+
 ## Rules
 
 - Never edit or delete `.molabel/`. It is the store, and it is append-only.
@@ -90,3 +92,4 @@ In CI, `molabel gate` fails when a claim's final result is worse. `molabel gate 
 - `molabel init`, `molabel status --json`, `molabel report`
 - `molabel doctor`, `molabel calibrate`, `molabel run --go`, `molabel grade`
 - `molabel compare <ref>`, `molabel gate`, `molabel export`
+- `molabel import <file>`

@@ -18,23 +18,23 @@ Planning a run is then a calculation: the keys the config asks for, minus the ke
 
 Each record carries a version number, `v`. A later version may add a field, and it must ship a test that old records still load.
 
-| Record        | What it is                                     | Fields that make its key                                                   |
-| ------------- | ---------------------------------------------- | -------------------------------------------------------------------------- |
-| `case`        | One input to the system under test             | `id`, `family`, `group`, `heldOut`, `input`, `key`                         |
-| `variant`     | One version of the system under test           | `settings`, `tree`                                                         |
-| `output`      | Something the system produced                  | `content`, `parent`, `locator`                                             |
-| `trial`       | One variant working one case once              | `variant`, `case`, `n`, `attempt`, `evaluation`                            |
-| `check`       | One question asked of an output                | `name`, `by`, `answer`, `ask`, `scale`                                     |
-| `grader`      | Whoever answers a check                        | `by`, `identity`                                                           |
-| `verdict`     | One grader's answer to one check               | `check`, `outputs`, `context`, `grader`                                    |
-| `measurement` | A named number for one trial                   | `trial`, `name`, and `stage` when it has one                               |
-| `claim`       | A sentence naming one measure and two variants | `text`, `measure`, `left`, `right`, `improveBy`, `regressBy`, `claimsFile` |
-| `plan`        | What a run set out to do                       | `evaluation`, `variants`, `slots`                                          |
-| `run`         | One `run --go` that started                    | `plan`, `evaluation`, `claimsFile`                                         |
-| `decision`    | A finished plan's evidence on one comparison   | `plan`, `check`, `grader`, `left`, `right`, `evaluation`                   |
-| `discard`     | A trial that must not count                    | `trial`                                                                    |
-| `calibration` | One judge check on known-answer items          | `grader`, `known`, `rule`                                                  |
-| `usage`       | One judge call and what it used                | `grader`, `prompt`, `at`                                                   |
+| Record        | What it is                                     | Fields that make its key                                                      |
+| ------------- | ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| `case`        | One input to the system under test             | `id`, `family`, `group`, `heldOut`, `input`, `key`                            |
+| `variant`     | One version of the system under test           | `settings`, `tree`                                                            |
+| `output`      | Something the system produced                  | `content`, `parent`, `locator`                                                |
+| `trial`       | One variant working one case once              | `variant`, `case`, `n`, `attempt`, `evaluation`, and `source` when it has one |
+| `check`       | One question asked of an output                | `name`, `by`, `answer`, `ask`, `scale`                                        |
+| `grader`      | Whoever answers a check                        | `by`, `identity`                                                              |
+| `verdict`     | One grader's answer to one check               | `check`, `outputs`, `context`, `grader`                                       |
+| `measurement` | A named number for one trial                   | `trial`, `name`, and `stage` when it has one                                  |
+| `claim`       | A sentence naming one measure and two variants | `text`, `measure`, `left`, `right`, `improveBy`, `regressBy`, `claimsFile`    |
+| `plan`        | What a run set out to do                       | `evaluation`, `variants`, `slots`                                             |
+| `run`         | One `run --go` that started                    | `plan`, `evaluation`, `claimsFile`                                            |
+| `decision`    | A finished plan's evidence on one comparison   | `plan`, `check`, `grader`, `left`, `right`, `evaluation`                      |
+| `discard`     | A trial that must not count                    | `trial`                                                                       |
+| `calibration` | One judge check on known-answer items          | `grader`, `known`, `rule`                                                     |
+| `usage`       | One judge call and what it used                | `grader`, `prompt`, `at`                                                      |
 
 The exact shapes are in `src/records.ts`. The points below are the ones that are easy to miss.
 
@@ -76,6 +76,30 @@ The exact shapes are in `src/records.ts`. The points below are the ones that are
 - **Which trials are graded.** For each variant, case and repeat in the config, the latest attempt that is complete or partial under the current evaluation hash. There is at most one, since such an attempt is never retried. Held-out cases are graded when they have trials.
 - **A verdict's key** is the check, the stage's output, the key's hash as context when the check reads the key, and the grader. A code check's answer depends on nothing else, so trials with the same output and key share one verdict. A trial that did not write the stage gets its own verdict, with the trial's key as context. Adding a check grades only that check. Rewording a check, or changing its timeout, makes a new check and a new grader, so only that check is graded again. A timed-out check stays "unknown" until its settings change. A check command's identity is its argument list, not the files it runs, so editing a check script does not regrade. Such an edit does change the working tree's hash, so the trials run again, but they write the same outputs, and a verdict is named by its output, so the stored verdicts answer them. Rename the check or change its command to regrade.
 - **Grading is a command of its own**, not part of `run --go`. A changed check is answered by `grade` alone, which visibly runs no trial. `run --go` keeps one job, running trials. And judges cost money and hit usage limits, so they are better as a step of their own.
+
+## Import
+
+`molabel import <file>` stores verdicts another harness graded. Each line of the file is one verdict:
+
+```
+{"source": "lab-run-7", "case": "c01", "variant": "agent", "repeat": 1, "stage": "answer", "check": "covers", "part": "p3", "value": "yes", "reason": "line 4 says it"}
+```
+
+`part` is required for a check on parts and refused otherwise. `value` is `yes`, `no`, `unknown`, `na` or a number from 0 to 1, stored as a score. `reason` is an unknown verdict's reason, or else the verdict's note. Every name must already be in the config and cases file: the case by id, the variant, the stage (one the case has, and the one the check reads), the check, and the part in the case's list. A person check is refused. The whole file is checked before anything is written, and the first row at fault refuses it with its line number.
+
+**What is stored.** For each repeat of a case on a variant, which is a slot, the file names:
+
+- a `trial` record with `source` set, status `complete`, attempt 1, the current trial evaluation hash, and one output per stage the case has;
+- each output holds one text per source, saying MoLabel ran nothing and holds no output, and its `locator` names the variant, case, repeat and stage, so outputs and their verdicts stay apart while one content file serves the whole import;
+- one verdict per row, under a grader record of the check's `by` with identity `{"imported": <source>}`, so imported verdicts are never mistaken for MoLabel's own grading. A trial with a source reads its verdicts from that grader; every other trial reads the check's own.
+
+The import also stores what `run --go` stores when it starts: the cases, variants, claims, checks and their graders, and the plan, with and without held-out cases, each with a run record. The decision, report, status, gate and export then read imported verdicts by the same code as their own.
+
+**Run and import never share a slot.** A slot holds trials MoLabel ran or one imported trial, from one source. An import refuses a slot that has a trial MoLabel ran and is not discarded, and a slot imported from another source. `run --go` counts an imported trial as finished, so it never reruns or overwrites it. `grade` never grades an imported trial, since its outputs are not what the system wrote, so an import must give every verdict the config's checks ask of each slot it names, counting verdicts an earlier import stored. A judge needs no calibration for a case whose every slot is imported, since it is never asked about one. In a git repository an imported trial belongs to its variant's tree at the time of the import, as a run trial does.
+
+**Idempotent.** A verdict's key leaves out its value, so the same row always has the same key. A row whose key is stored with the same value and note stores nothing; one with another value or note refuses the file, naming the line, and so do two rows of one file that disagree.
+
+**Shown.** The report has `imported`, the in-scope imported trials per source and variant, and one line each in the text; `status` gives the same as notes. Both are absent when nothing is imported.
 
 ## Plans and runs
 
@@ -370,6 +394,8 @@ The review server answered `GET /api/next` on a queue of 1,000 items (500 cases 
 On a queue of 1,000 pick items of two outputs each, `GET /api/next` took a median of 0.39 ms of 100 requests on the development machine, against 0.36 ms for 1,000 single items in the same session of measurements. The difference is the hash that seeds each pick's order. `npm run perf:pick` repeats the measurement. Later changes are held to this probe.
 
 Checks on parts, with `npm run perf:parts`: 1,000 cases of 24 parts each on 2 variants whose outputs differ, so 2,000 outputs and 48,000 part verdicts. `molabel grade` on a command check, one process per output, took a median of 14.49 s of 10 runs on the development machine; on the fake judge route with 24 parts per call, so 2,000 calls, 23.09 s; and `molabel report` over the 48,000 part verdicts 894 ms, with `molabel --version` at 88 ms. Grade stores each output's part verdicts, and each judge batch's, as one group. Later changes are held to this probe.
+
+`npm run perf:import` writes 48,000 part rows, 1,000 cases with 24 parts each on 2 variants, and imports them into an empty store: a median of 2.82 s of 10 runs on the development machine, with `molabel report` over the imported store at 879 ms and `molabel --version` at 91 ms. Each slot's wanted verdicts are worked out once, the stored verdicts are read once, and the import is one store commit with one content file per source. Later changes are held to this probe.
 
 ### A look belongs to one grader and one trial evaluation
 
