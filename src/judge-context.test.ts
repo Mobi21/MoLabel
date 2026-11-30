@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import fs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { EXIT_OK, runCli } from "./cli.ts";
 import { atStage, type Case, type Check, loadConfig } from "./config.ts";
 import { contextFor } from "./grade.ts";
-import { askJudge, type JudgeCheck } from "./judge.ts";
+import { askJudge, type JudgeCheck, readKnown } from "./judge.ts";
 import { withProject } from "./project.test-data.ts";
 import { keyOf, type UsageRecord } from "./records.ts";
 import type { Route, RouteSettings } from "./routes/types.ts";
@@ -570,5 +571,126 @@ test("status points imported slots without a verdict at an import from their sou
     assert.match(status, /imported from lab-run-7/);
     assert.match(status, /Next: molabel import/);
     assert.doesNotMatch(status, /Next: molabel grade/);
+  });
+});
+
+test("a git project with a thousand long context paths still hashes its tree", async () => {
+  const long = "a-context-file-with-a-rather-long-name-to-fill-the-command-line".repeat(2);
+  const files: Record<string, string> = {
+    ...project(),
+    "cases.jsonl": Array.from({ length: 1000 }, (_, index) =>
+      JSON.stringify({ id: `c${index}`, input: `i${index}`, context: `ctx/${long}-${index}.txt` }),
+    ).join("\n"),
+  };
+  for (let index = 0; index < 1000; index += 1) {
+    files[`ctx/${long}-${index}.txt`] = `WANT: x ${index}`;
+  }
+  await withProject(files, async (directory) => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], {
+        cwd: directory,
+        stdio: "ignore",
+      });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    const result = await runCli(["run"], { cwd: directory });
+    assert.equal(result.exitCode, EXIT_OK, result.stderr);
+  });
+});
+
+test("a refused judge still lets grade store the verdicts it can decide without one", async () => {
+  const files = {
+    ...project(),
+    "molabel.toml": config()
+      .replace('stages = ["answer"]', 'stages = ["a", "b"]')
+      .replace('stage = "answer"', 'stage = "*"'),
+    "agent.mjs": `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+for (const stage of JSON.parse(process.env.MOLABEL_STAGES)) writeFileSync(join(process.env.MOLABEL_OUTPUT, stage), "x");
+`,
+    "cases.jsonl": Array.from({ length: 4 }, (_, index) =>
+      JSON.stringify({ id: `c${index}`, input: `i${index}`, context: { a: "ok.txt" } }),
+    ).join("\n"),
+    "ok.txt": "WANT: x",
+  };
+  await withProject(files, async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    // The judge has not passed its check, so stage a waits; stage b has no context, which needs no judge.
+    const graded = JSON.parse(
+      (await runCli(["grade", "--json"], { cwd: directory, routes: scripted().maker })).stdout,
+    );
+    assert.equal(graded.unknown, 8, JSON.stringify(graded));
+    assert.equal(graded.yes + graded.no, 0);
+  });
+});
+
+test("report and gate name imported slots without a verdict, and point at an import", async () => {
+  const toml = [
+    'run = ["node", "never.mjs"]',
+    'cases = "cases.jsonl"',
+    'stages = ["answer"]',
+    "[variants.left]",
+    "x = 1",
+    "[variants.right]",
+    "x = 2",
+    "[checks.first]",
+    'stage = "answer"',
+    'type = "command"',
+    'command = ["node", "never.mjs"]',
+  ].join("\n");
+  const row = (variant: string) =>
+    JSON.stringify({
+      source: "lab-run-7",
+      case: "c0",
+      variant,
+      repeat: 1,
+      stage: "answer",
+      check: "first",
+      value: "yes",
+    });
+  const files = {
+    "molabel.toml": toml,
+    "cases.jsonl": JSON.stringify({ id: "c0", input: "x" }),
+    "rows.jsonl": `${row("left")}\n${row("right")}`,
+  };
+  await withProject(files, async (directory) => {
+    assert.equal((await runCli(["import", "rows.jsonl"], { cwd: directory })).exitCode, EXIT_OK);
+    writeFileSync(
+      join(directory, "molabel.toml"),
+      `${toml}\n[checks.second]\nstage = "answer"\ntype = "command"\ncommand = ["node", "never.mjs"]\n[claims.left-second]\ntext = "left"\nmeasure = "second"\nleft = "left"\nright = "right"`,
+    );
+    // Saving the new plan runs nothing: every trial is imported.
+    await runCli(["run", "--go"], { cwd: directory });
+    for (const command of [["report"], ["gate"]]) {
+      const text = (await runCli(command, { cwd: directory })).stdout;
+      assert.match(text, /2 imported slots from lab-run-7/, text);
+      assert.doesNotMatch(text, /finishes: \./);
+      assert.doesNotMatch(text, /molabel grade/);
+    }
+    assert.match((await runCli(["report"], { cwd: directory })).stdout, /molabel import/);
+  });
+});
+
+test("calibration reads a context file the known items share once", async () => {
+  const files = {
+    ...project(),
+    "known.jsonl": known(() => ({ context: undefined, context_file: "shared.txt" })),
+    "shared.txt": "WANT: sky is blue",
+  };
+  await withProject(files, async (directory) => {
+    const check = loadConfig(directory).checks[0] as JudgeCheck;
+    const reads = mock.method(fs, "readFileSync");
+    syncBuiltinESMExports();
+    try {
+      readKnown(check.test.known as string, false, true);
+      const shared = reads.mock.calls.filter((call) =>
+        String(call.arguments[0]).endsWith("shared.txt"),
+      );
+      assert.equal(shared.length, 1);
+    } finally {
+      reads.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 });

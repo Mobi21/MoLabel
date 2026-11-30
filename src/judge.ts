@@ -315,6 +315,7 @@ export function readKnown(
 ): { items: KnownItem[]; hash: Hash } {
   const text = readFileSync(file, "utf8");
   const files: string[] = [];
+  const read = new Map<string, string>();
   const items: KnownItem[] = [];
   text.split(/\r?\n/).forEach((line, index) => {
     if (line.trim() === "") {
@@ -346,11 +347,17 @@ export function readKnown(
         throw new Error(`${where}: "context_file" must be the path of a file`);
       }
       const path = isAbsolute(context_file) ? context_file : join(dirname(file), context_file);
-      try {
-        shown = readFileSync(path, "utf8");
-      } catch {
-        throw new Error(`${where}: cannot read the context file ${context_file}`);
+      // Items often share one file: each is read once.
+      let text = read.get(path);
+      if (text === undefined) {
+        try {
+          text = readFileSync(path, "utf8");
+        } catch {
+          throw new Error(`${where}: cannot read the context file ${context_file}`);
+        }
+        read.set(path, text);
       }
+      shown = text;
       files.push(shown);
     }
     if (withContext === true && shown === undefined) {

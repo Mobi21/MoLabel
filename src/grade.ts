@@ -752,9 +752,12 @@ export async function grade(
     const partRuns: Wanted[][] = [];
     for (const check of config.checks) {
       // A person answers a person check in molabel review; grade never does.
-      if (refused.has(check.name) || check.test.type === "person") {
+      if (check.test.type === "person") {
         continue;
       }
+      // A refused judge is not asked, but what needs no judge, such as a missing stage or
+      // context, is still stored.
+      const unasked = refused.has(check.name);
       const missingParts: Wanted[] = [];
       for (const verdict of wantedVerdicts(check, trial, testCase)) {
         if (store.has("verdict", verdict.key)) {
@@ -766,6 +769,8 @@ export async function grade(
             const item = judgeItem(verdict, store);
             if ("type" in item) {
               immediate.push({ ...verdict.verdict, value: item });
+            } else if (unasked) {
+              queued.delete(verdict.key);
             } else {
               const entry = judged.get(check.name) ?? { check, items: [] };
               judged.set(check.name, entry);

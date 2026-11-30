@@ -1000,10 +1000,13 @@ export function claimHeadline(claim: ClaimEntry, report: Report): string {
     ? ` (weak: ${effective} effective groups; up to ${WEAK_EFFECTIVE_GROUPS} is weak)`
     : "";
   if (decision.result === "interim") {
-    const { trials, ungraded, forPerson } = report.unfinished;
+    const { trials, ungraded, forPerson, toImport } = report.unfinished;
     const left = [
       trials > 0 ? `${trials} trials to run` : null,
       ungraded > 0 ? `${ungraded} slots to grade` : null,
+      ...(toImport ?? []).map(
+        (entry) => `${entry.slots} imported slots from ${entry.source} to import`,
+      ),
       forPerson > 0 ? `${forPerson} slots for a person to answer` : null,
     ].filter((part) => part !== null);
     return `interim, no decision until the plan finishes: ${left.join(" and ")}.`;
@@ -1223,10 +1226,20 @@ export function reportText(
       ]),
     );
   }
-  if (ungraded > 0 || ungradedParts > 0) {
+  // Slots of imported trials are counted apart: grade never grades them, only an import can.
+  const imported = report.unfinished.toImport ?? [];
+  const importedSlots = imported.reduce((sum, entry) => sum + entry.slots, 0);
+  const toGrade = Math.max(0, ungraded - importedSlots);
+  if (toGrade > 0 || ungradedParts > 0) {
     lines.push(
       "",
-      `${ungraded} slots have no verdict${ungradedParts === 0 ? "" : `, and ${ungradedParts} parts`}. molabel run --go runs missing trials, and molabel grade grades them.`,
+      `${toGrade} slots have no verdict${ungradedParts === 0 ? "" : `, and ${ungradedParts} parts`}. molabel run --go runs missing trials, and molabel grade grades them.`,
+    );
+  }
+  for (const entry of imported) {
+    lines.push(
+      "",
+      `${entry.slots} imported slots from ${entry.source} have no verdict. grade never grades an imported trial: molabel import a file of ${entry.source} rows to give them.`,
     );
   }
   return `${lines.join("\n")}\n`;
