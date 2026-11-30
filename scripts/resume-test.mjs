@@ -120,7 +120,7 @@ try {
   check(
     "the plan before any run",
     planned.trials.toRun === 100 && planned.slots === 50 && planned.cases.included === 50,
-    `${planned.trials.toRun} to run, ${planned.slots} slots, ${planned.cases.included} cases, ${planned.cases.heldOutLeftOut} held out`,
+    `${planned.trials.toRun} to run, ${planned.slots} slots, ${planned.cases.included} cases`,
   );
 
   await runAndKill(project, signals);

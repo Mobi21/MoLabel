@@ -203,7 +203,7 @@ export interface ClaimRecord {
 export type EvaluationSettings = {
   readonly run: readonly string[];
   readonly stages: readonly string[];
-  /** Keys of every case record in the config, held-out ones included, sorted. */
+  /** Keys of every case record in the config, of every split, sorted. */
   readonly cases: readonly Hash[];
   /** Keys of the check records. Empty until checks exist. */
   readonly checks: readonly Hash[];

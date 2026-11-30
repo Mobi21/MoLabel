@@ -41,3 +41,4 @@ jobs:
       - run: npm run check:parts
       - run: npm run check:import
       - run: npm run check:import-large
+      - run: npm run check:splits

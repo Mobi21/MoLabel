@@ -71,7 +71,7 @@ try {
     .split("\n")
     .filter((line) => line.trim() !== "")
     .map((line) => JSON.parse(line))
-    .filter((entry) => entry.heldOut !== true);
+    .filter((entry) => entry.split === undefined);
   const out = cases.filter((entry) => entry.key === "98").length;
   const graded = molabel("grade", "--json");
   const summary = JSON.parse(graded.stdout);

@@ -303,6 +303,7 @@ npm run check:stages
 npm run check:parts
 npm run check:import
 npm run check:import-large
+npm run check:splits
 npm run perf:store
 npm run perf:run
 npm run perf:report      # -- 2400 for 24,000 verdicts

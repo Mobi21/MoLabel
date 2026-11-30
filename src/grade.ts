@@ -646,8 +646,8 @@ function judgeItem(wanted: Wanted, store: Store): JudgeItem | VerdictValue {
 
 /**
  * The trials grading looks at: for each variant, case and repeat in the config, the attempt
- * that finished under the current evaluation settings and is not discarded. Held-out cases are
- * included: they have trials only if a run included them.
+ * that finished under the current evaluation settings and is not discarded. The config holds one
+ * split's cases, so only that split's trials are graded.
  */
 export function gradedTrials(
   config: Config,

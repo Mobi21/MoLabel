@@ -91,6 +91,9 @@ timeout = 30
 setup = ["node", "{project}/install.mjs"]
 link = ["node_modules"]
 
+[splits]
+test = "sealed"
+
 [checks.correct]
 stage = "answer"
 type = "equals"

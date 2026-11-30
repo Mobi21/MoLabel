@@ -42,7 +42,7 @@ try {
     join(project, "cases.jsonl"),
     cases.map((entry) => JSON.stringify(entry)).join("\n"),
   );
-  const inRun = cases.filter((entry) => entry.heldOut !== true);
+  const inRun = cases.filter((entry) => entry.split === undefined);
   const short = inRun.filter((entry) => entry.stages !== undefined).length;
   const molabel = (...args) =>
     spawnSync(process.execPath, [BIN, ...args], {
