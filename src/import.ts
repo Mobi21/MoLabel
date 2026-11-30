@@ -5,6 +5,7 @@ import {
   type Config,
   checkApplies,
   splitOf,
+  trialExposure,
   type Variant,
 } from "./config.ts";
 import { importedGrader, type Wanted, wantedVerdicts } from "./grade.ts";
@@ -244,7 +245,7 @@ export function importVerdicts(
           );
         }
       }
-      slot = makeSlot(line, source, variant, testCase, repeat, evaluation);
+      slot = makeSlot(line, source, variant, testCase, repeat, evaluation, config);
       slots.set(slotKey, slot);
     } else if (slot.source !== source) {
       fail(
@@ -387,6 +388,7 @@ function makeSlot(
   testCase: Case,
   n: number,
   evaluation: Hash,
+  config: Config,
 ): Slot {
   const outputs = testCase.stages.map((stage) => {
     const text = importedOutputText(source);
@@ -404,6 +406,7 @@ function makeSlot(
   const trial: TrialRecord = {
     v: RECORD_VERSION,
     kind: "trial",
+    ...trialExposure(config),
     variant: variant.key,
     case: testCase.key,
     n,

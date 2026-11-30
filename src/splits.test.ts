@@ -103,8 +103,8 @@ test("a case's split is read, a sealed split is declared, and keys may live in t
     assert.equal(exam.splits.get("exam"), "sealed");
     assert.equal(exam.cases.length, 8);
     assert.ok(exam.cases.every((entry) => entry.record.split === "exam"));
-    // Every split's cases are in the evaluation settings, so trials of all splits compare.
-    assert.equal(practice.evaluation.cases.length, 24);
+    // A saved practice plan contains only the eight practice case keys.
+    assert.equal(practice.evaluation.cases.length, 8);
   });
 });
 

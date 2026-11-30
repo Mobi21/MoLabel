@@ -133,7 +133,7 @@ test("each split has its own plan, under the same evaluation settings", async ()
   );
   assert.ok(!practice.tasks.some((task) => task.case.record.id === "c3"));
   assert.notEqual(testSplit.key, practice.key);
-  // Every split's cases are in the evaluation settings, so one evaluation hash covers all.
+  // The trial evaluation hash covers the runner protocol, command and stages.
   assert.equal(testSplit.evaluation, practice.evaluation);
 });
 
@@ -178,11 +178,11 @@ test("a config with no checks gives its pinned plan", async () => {
   // Pinned. A change here means a saved plan would no longer be found.
   assert.equal(
     makePlan(config, [], { discarded: new Set() }).key,
-    "5604d57e67b5bf5d2a718a148eacf7e1b3db2840df9f5c40d88d2f5710da2240",
+    "05b3525e360a8b5eed2413114557494c024452a6a59cb36fb86a4e9880efdf64",
   );
   assert.equal(
     makePlan(await loadWith("", "test"), [], { discarded: new Set() }).key,
-    "5541aaa2d8f699e492b67425e48db4671f7046eaf7eb23acbd775bf89a966bb0",
+    "820ca80a25ebc42a85bb68c931fe2ee08e5f6a276c1ea48c52cd6c9f36651eba",
   );
 });
 

@@ -521,6 +521,7 @@ export async function calibrate(
     kind: "calibration",
     grader: check.graderKey,
     known: known.hash,
+    split,
     rule,
     yes: tally.yes,
     no: tally.no,

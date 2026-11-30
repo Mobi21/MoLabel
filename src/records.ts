@@ -78,7 +78,7 @@ export interface TrialStage {
 export interface TrialRecord {
   readonly v: number;
   readonly kind: "trial";
-  /** Named split open when this trial ran, retained if the project later seals it. */
+  /** Named split open when this trial ran or was imported, retained if the project later seals it. */
   readonly ranOpenOn?: string;
   readonly variant: Hash;
   /** Key of the case record, so a trial belongs to one version of its case. */
@@ -138,6 +138,8 @@ export type VerdictValue =
 export interface VerdictRecord {
   readonly v: number;
   readonly kind: "verdict";
+  /** Case that supplied the grading item. Provenance is separate from item identity. */
+  readonly case?: Hash;
   readonly check: Hash;
   /** In the order they were shown. More than one for a comparison. */
   readonly outputs: readonly Hash[];
@@ -205,7 +207,7 @@ export interface ClaimRecord {
 export type EvaluationSettings = {
   readonly run: readonly string[];
   readonly stages: readonly string[];
-  /** Keys of every case record in the config, of every split, sorted. */
+  /** Sorted case keys of this plan's split. */
   readonly cases: readonly Hash[];
   /** Keys of the check records. Empty until checks exist. */
   readonly checks: readonly Hash[];
@@ -317,6 +319,7 @@ export interface DiscardRecord {
 export interface CalibrationRecord {
   readonly v: number;
   readonly kind: "calibration";
+  readonly split?: string;
   readonly grader: Hash;
   /** Hash of the known-answer items file as read. */
   readonly known: Hash;

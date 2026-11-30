@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { runCli } from "./cli.ts";
 import { loadConfig } from "./config.ts";
@@ -32,6 +33,7 @@ test("neither practice export nor report embeds sealed case keys", async () => {
   await withProject(project, async (cwd) => {
     const config = loadConfig(cwd, "exam");
     const secret = config.cases[0]?.key;
+    assert.ok(secret);
     await cli(cwd, "run", "--go", "--split", "exam", "--unseal");
     await cli(cwd, "grade", "--split", "exam", "--unseal");
     await cli(cwd, "run", "--go");
@@ -53,11 +55,13 @@ test("a stored mixed-split plan and its run cannot expose a removed case key", a
     const privateKey = "1".repeat(64);
     try {
       const saved = store.list("plan")[0]?.record;
+      const run = store.list("run")[0]?.record;
+      assert.ok(saved && run);
       const mixed = {
         ...saved,
         evaluation: { ...saved.evaluation, cases: [...saved.evaluation.cases, privateKey] },
       };
-      store.commit({ records: [mixed, { ...store.list("run")[0]?.record, plan: keyOf(mixed) }] });
+      store.commit({ records: [mixed, { ...run, plan: keyOf(mixed) }] });
     } finally {
       store.close();
     }
@@ -108,23 +112,59 @@ test("export preserves the entire history of removed practice cases", async () =
     assert.equal(await cli(cwd, "export"), before);
   });
 });
-test("removed cases retain their own verdicts even when a sealed case returned the same bytes", async () => {
+for (const archived of [false, true]) {
+  test(`removed cases retain ${archived ? "archived" : "new"} verdicts even when another split returned the same bytes`, async () => {
+    const project = files();
+    project["molabel.toml"] += '\n[splits]\nexam="sealed"';
+    project["cases.jsonl"] = cases([
+      { id: "old", input: "2", key: "public" },
+      { id: "hidden", input: "2", key: "private", split: "exam" },
+    ]);
+    await withProject(project, async (cwd) => {
+      await cli(cwd, "run", "--go");
+      await cli(cwd, "grade");
+      if (archived) {
+        const db = new DatabaseSync(join(cwd, ".molabel", "store.db"));
+        try {
+          db.exec("UPDATE record SET body=json_remove(body, '$.case') WHERE kind='verdict'");
+        } finally {
+          db.close();
+        }
+      }
+      const before = await cli(cwd, "export");
+      await cli(cwd, "run", "--go", "--split", "exam", "--unseal");
+      await cli(cwd, "grade", "--split", "exam", "--unseal");
+      writeFileSync(join(cwd, "cases.jsonl"), cases([{ id: "new", input: "5" }]));
+      const kinds = (text: string) =>
+        text.split("\n").filter((line) => line.startsWith('{"kind":"verdict"'));
+      assert.ok(kinds(before).length > 0);
+      assert.deepEqual(kinds(await cli(cwd, "export")), kinds(before));
+    });
+  });
+}
+
+test("export excludes derived outputs and stored import locators that name foreign cases", async () => {
   const project = files();
   project["molabel.toml"] += '\n[splits]\nexam="sealed"';
-  project["cases.jsonl"] = cases([
-    { id: "old", input: "2", key: "public" },
-    { id: "hidden", input: "2", key: "private", split: "exam" },
-  ]);
+  project["cases.jsonl"] = cases([{ id: "s", input: "2", split: "exam" }]);
   await withProject(project, async (cwd) => {
-    await cli(cwd, "run", "--go");
-    await cli(cwd, "grade");
-    const before = await cli(cwd, "export");
     await cli(cwd, "run", "--go", "--split", "exam", "--unseal");
-    await cli(cwd, "grade", "--split", "exam", "--unseal");
-    writeFileSync(join(cwd, "cases.jsonl"), cases([{ id: "new", input: "5" }]));
-    const kinds = (text: string) =>
-      text.split("\n").filter((line) => line.startsWith('{"kind":"verdict"'));
-    assert.ok(kinds(before).length > 0);
-    assert.deepEqual(kinds(await cli(cwd, "export")), kinds(before));
+    const store = new Store(join(cwd, ".molabel"));
+    try {
+      const output = store.list("output")[0];
+      const trial = store.list("trial")[0]?.record;
+      assert.ok(output && trial);
+      const child = { ...output.record, parent: output.key, locator: "part" };
+      const grandchild = { ...child, parent: keyOf(child) };
+      const locator = {
+        ...output.record,
+        locator: `imported ${trial.variant} ${trial.case} 1 ${trial.evaluation} answer`,
+      };
+      store.commit({ records: [grandchild, child, locator] });
+    } finally {
+      store.close();
+    }
+    const records = (await cli(cwd, "export")).split("\n");
+    assert.equal(records.filter((line) => line.startsWith('{"kind":"output"')).length, 0);
   });
 });

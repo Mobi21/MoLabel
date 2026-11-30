@@ -96,7 +96,13 @@ export function buildQueue(
           id: slot.item.slice(0, 16),
           item: slot.item,
           check,
-          base: { v: RECORD_VERSION, kind: "verdict", check: check.key, context },
+          base: {
+            v: RECORD_VERSION,
+            kind: "verdict",
+            case: first.case.key,
+            check: check.key,
+            context,
+          },
           outputs: shown as Shown[],
           key: check.test.key ? first.case.expected : null,
         });
@@ -127,6 +133,7 @@ export function buildQueue(
         base: {
           v: RECORD_VERSION,
           kind: "verdict",
+          case: testCase.key,
           check: wanted.verdict.check,
           context: wanted.verdict.context,
         },

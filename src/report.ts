@@ -165,6 +165,13 @@ export type ClaimDecision =
       readonly parts?: number;
     } & Decision);
 
+interface SealedSplit {
+  readonly split: string;
+  readonly opened: number;
+  readonly ranOpen?: number;
+  readonly importedOpen?: number;
+}
+
 export interface Report {
   readonly plan: Hash;
   /** Whether a `run --go` saved this plan. */
@@ -173,11 +180,7 @@ export interface Report {
   readonly split: string;
   readonly cases: { readonly included: number };
   /** Each sealed split and how many times a command opened it. Only when one is declared. */
-  readonly sealed?: readonly {
-    readonly split: string;
-    readonly ranOpen?: number;
-    readonly opened: number;
-  }[];
+  readonly sealed?: readonly SealedSplit[];
   /** What keeps the plan from being finished: trials to run or retry, and slots to grade. */
   readonly unfinished: {
     readonly trials: number;
@@ -386,28 +389,34 @@ export function sealedSplits(
   config: Pick<Config, "splits">,
   store: Store | null,
   trials: readonly Stored<"trial">[],
-): { split: string; ranOpen?: number; opened: number }[] {
+): SealedSplit[] {
   const openings = store?.list("unseal") ?? [];
   const openTrials = new Map<string, number>();
+  const imports = new Map<string, number>();
   for (const { record } of trials) {
-    if (record.ranOpenOn !== undefined)
-      openTrials.set(record.ranOpenOn, (openTrials.get(record.ranOpenOn) ?? 0) + 1);
+    if (record.ranOpenOn === undefined) continue;
+    const counts = record.source === undefined ? openTrials : imports;
+    counts.set(record.ranOpenOn, (counts.get(record.ranOpenOn) ?? 0) + 1);
   }
   return [...config.splits]
     .filter(([, access]) => access === "sealed")
     .map(([split]) => ({
       split,
+      ...(imports.has(split) ? { importedOpen: imports.get(split) as number } : {}),
       ...(openTrials.has(split) ? { ranOpen: openTrials.get(split) as number } : {}),
       opened: openings.filter((entry) => entry.record.split === split).length,
     }));
 }
 
 /** How a sealed split's openings read, in status and the report. */
-export function openedText(entry: { split: string; ranOpen?: number; opened: number }): string {
+export function openedText(entry: SealedSplit): string {
   const prior = entry.ranOpen
     ? `. ${entry.ranOpen} ${entry.ranOpen === 1 ? "trial" : "trials"} of sealed split ${entry.split} ran while it was open`
     : "";
-  return `sealed split ${entry.split} was opened ${entry.opened} ${entry.opened === 1 ? "time" : "times"}${prior}`;
+  const imported = entry.importedOpen
+    ? `. ${entry.importedOpen} ${entry.importedOpen === 1 ? "trial" : "trials"} of sealed split ${entry.split} ${entry.importedOpen === 1 ? "was" : "were"} imported while it was open`
+    : "";
+  return `sealed split ${entry.split} was opened ${entry.opened} ${entry.opened === 1 ? "time" : "times"}${prior}${imported}`;
 }
 
 /**

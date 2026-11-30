@@ -81,8 +81,8 @@ test("a config and its cases load with their defaults", () => {
   assert.equal(records[0]?.input, hashText("1 + 1"));
   assert.equal(records[0]?.key, hashText("2"));
   assert.equal(records[1]?.key, null);
-  // The practice split is loaded; every split counts toward the evaluation settings.
-  assert.deepEqual(config.evaluation.cases, config.allCases.map((entry) => entry.key).sort());
+  // The practice plan carries only its own case keys.
+  assert.deepEqual(config.evaluation.cases, config.cases.map((entry) => entry.key).sort());
   assert.equal(config.allCases.length, 4);
 });
 

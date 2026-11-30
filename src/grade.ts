@@ -86,6 +86,7 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
   const verdict: Omit<VerdictRecord, "value"> = {
     v: RECORD_VERSION,
     kind: "verdict",
+    case: testCase.key,
     check: check.key,
     outputs: output === null ? [] : [output],
     // A trial that did not write the stage gets a verdict of its own.

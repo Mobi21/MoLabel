@@ -325,7 +325,7 @@ export interface Config {
   readonly split: string;
   /** Every split and its access: practice is always there and open. */
   readonly splits: ReadonlyMap<string, "open" | "sealed">;
-  /** The cases of every split, for what must see them all, such as the evaluation settings. */
+  /** The cases of every split, for what must see them all, such as import diagnostics and code hashing. */
   readonly allCases: readonly Case[];
   /** The model routes `[routes.<name>]` names. Running and code checks never use them. */
   readonly routes: readonly RouteSettings[];
@@ -679,14 +679,19 @@ export function gradingFiles(
   return [...files];
 }
 
-/** Reads `molabel.toml` and the cases it names from a project folder. */
 /** The split a command works on when it names none, open to everyone. */
 export const PRACTICE = "practice";
 
+/** Access when a trial was run or imported, independent of later config edits. */
+export function trialExposure(config: Pick<Config, "split" | "splits">): { ranOpenOn?: string } {
+  return config.split !== PRACTICE && config.splits.get(config.split) === "open"
+    ? { ranOpenOn: config.split }
+    : {};
+}
+
 /**
  * Reads `molabel.toml` and the cases it names, and keeps the cases of one split: `practice`
- * unless `split` names another. Every split's cases still count toward the evaluation
- * settings, so trials of every split are comparable.
+ * unless `split` names another. Its plan lists only these cases.
  */
 export function loadConfig(project: string, split: string = PRACTICE): Config {
   const file = CONFIG_FILE;
@@ -978,7 +983,7 @@ export function loadConfig(project: string, split: string = PRACTICE): Config {
     evaluation: {
       run,
       stages,
-      cases: allCases.map((entry) => entry.key).sort(),
+      cases: cases.map((entry) => entry.key).sort(),
       checks: checks.map((check) => check.key).sort(),
     },
   };
