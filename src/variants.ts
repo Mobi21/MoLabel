@@ -226,3 +226,41 @@ export function resolveRef(repo: Repo, ref: string): { commit: string; tree: Has
   }
   return { commit, tree };
 }
+
+/** Reuse a saved trial tree when every changed path is now exclusively calibration
+ * material. This also works for stores written before a judge named those paths. */
+export function savedCalibrationTree(
+  project: string,
+  repo: Repo,
+  inputs: readonly string[],
+  known: readonly string[],
+  tree: Hash,
+  stored: readonly (Hash | null)[],
+): Hash {
+  const previous = new Set(
+    stored.filter((id): id is Hash => id !== null && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)),
+  );
+  if (!previous.size || previous.has(tree)) return tree;
+  const excluded = new Set(leftOut(project, repo, inputs, known));
+  if (!excluded.size) return tree;
+  // A copied store or git garbage collection may leave a saved tree unavailable.
+  const objects = git(
+    ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    repo.root,
+    undefined,
+    `${[...previous].join("\n")}\n`,
+  );
+  // Prefer the most recently saved variant when several trees collapse to the same inputs.
+  for (const line of objects.trimEnd().split(/\r?\n/).reverse()) {
+    const [saved, type] = line.split(" ");
+    if (!saved || type !== "tree") continue;
+    const paths = git(
+      ["diff-tree", "--no-renames", "--no-commit-id", "--name-only", "-r", "-z", saved, tree],
+      repo.root,
+    )
+      .split("\0")
+      .filter(Boolean);
+    if (paths.every((path) => excluded.has(path))) return saved;
+  }
+  return tree;
+}

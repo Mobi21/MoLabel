@@ -281,6 +281,10 @@ export function projectStatus(input: StatusInput): Status {
   }));
   // A second judge gates nothing, so its check and its grading are notes, never blockers.
   for (const entry of report.secondJudges ?? []) {
+    if (entry.usageLimit !== undefined)
+      notes.push(
+        `The second judge ${entry.second} paused at a usage limit: ${entry.usageLimit}. Run molabel grade to resume its sample.`,
+      );
     if (entry.status !== null) {
       notes.push(
         `The second judge ${entry.second} of check ${entry.first} is not asked until it passes its check (${entry.status}); molabel calibrate checks it.`,

@@ -664,18 +664,24 @@ export function appliesToAny(
  */
 export function gradingFiles(
   config: Pick<Config, "casesPath" | "keysPath" | "allCases" | "checks">,
+  known = knownAnswerFiles(config),
 ): string[] {
-  const files = new Set([CONFIG_FILE, config.casesPath]);
+  const files = new Set([CONFIG_FILE, config.casesPath, ...known]);
   if (config.keysPath !== null) {
     files.add(config.keysPath);
   }
-  // A case's context files, and each judge's known-answer items with the context files they
-  // name, only grade too.
+  // Context files affect grading on their cases.
   for (const testCase of config.allCases) {
     for (const source of testCase.context?.values() ?? []) {
       files.add(source.path);
     }
   }
+  return [...files];
+}
+
+/** Calibration fixtures and their referenced context files, for every judge. */
+export function knownAnswerFiles(config: Pick<Config, "checks">): string[] {
+  const files = new Set<string>();
   for (const check of config.checks) {
     if (check.test.type !== "judge" || check.test.known === null) {
       continue;

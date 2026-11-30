@@ -43,6 +43,7 @@ import {
   type VerdictValue,
 } from "./records.ts";
 import { commandEnvironment, failureReason, runCommand } from "./runner.ts";
+import { updatePendingLimits } from "./second-judge-limits.ts";
 import type { Store, Stored } from "./store.ts";
 
 /** The verdict a check gives one trial, before it is answered. */
@@ -990,6 +991,17 @@ export async function grade(
   await runBatches(batches.filter((batch) => !config.secondJudges.has(batch.check.name)));
   if (limit === null && !stop?.aborted) {
     await runBatches(batches.filter((batch) => config.secondJudges.has(batch.check.name)));
+  }
+  for (const { check, items } of judged.values()) {
+    if (!config.secondJudges.has(check.name)) continue;
+    const hit = secondJudgeLimits.get(check.name);
+    updatePendingLimits(
+      store,
+      config.split,
+      check,
+      hit ? items.map((entry) => entry.wanted.key) : [],
+      hit?.message,
+    );
   }
   return {
     graded: counts.yes + counts.no + counts.unknown + counts.score + counts.na,

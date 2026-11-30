@@ -3,9 +3,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { EXIT_OK, runCli } from "./cli.ts";
+import { DOCTOR_CACHE_ENV } from "./doctor.ts";
 import { inSample } from "./grade.ts";
 import { casesText, ECHO_AGENT, KNOWN_TEXT, markerScript, reply } from "./judge.test-data.ts";
 import { withProject } from "./project.test-data.ts";
+import { DEFAULT_ROUTES } from "./routes/index.ts";
 import { wilson } from "./stats.ts";
 import { Store } from "./store.ts";
 
@@ -318,9 +320,16 @@ test("a secondary route limit leaves primary calibration and grading complete", 
     assert.equal(grade.exitCode, 0);
     assert.equal(JSON.parse(grade.stdout).secondJudgeLimits[0].check, "second");
     assert.equal((await reportOf(directory)).unfinished.ungraded, 0);
+    for (const command of ["status", "report"]) {
+      assert.match((await cli(command)).stdout, /secondary budget/);
+      assert.doesNotMatch((await cli(command, "--split", "test")).stdout, /secondary budget/);
+    }
+
     writeFileSync(join(directory, "judge2.json"), JSON.stringify(SECOND));
     await cli("grade");
     assert.equal((await reportOf(directory)).secondJudges[0].compared, 1);
+    for (const command of ["status", "report"])
+      assert.doesNotMatch((await cli(command)).stdout, /secondary budget/);
   });
 });
 
@@ -411,4 +420,62 @@ test("an unpaired project omits the agreement field from JSON", async () => {
       assert.equal("secondJudges" in (await reportOf(directory)), false);
     },
   );
+});
+
+test("grade preserves a refused primary's exit code with a secondary limit", async () => {
+  const paired = config();
+  await withProject(files(["GOOD"], paired), async (directory) => {
+    const cli = (...args: string[]) => runCli(args, { cwd: directory });
+    await cli("run", "--go");
+    await cli("calibrate");
+    writeFileSync(
+      join(directory, "judge2.json"),
+      JSON.stringify({ replies: [{ limit: "secondary only" }] }),
+    );
+    writeFileSync(
+      join(directory, "molabel.toml"),
+      paired.replace("Is this output good?", "New primary?"),
+    );
+    const graded = await cli("grade", "--json");
+    const summary = JSON.parse(graded.stdout);
+    assert.equal(summary.judges.find((j: { check: string }) => j.check === "good").refused, true);
+    assert.equal(summary.secondJudgeLimits[0].message, "secondary only");
+    assert.equal(graded.exitCode, 0);
+  });
+});
+
+test("a final status keeps the primary route checked when a second route is added", async () => {
+  const paired = config({
+    extra: [
+      ...DEFAULT_ROUTES.flatMap((route) => [
+        `[routes.${route.name}]`,
+        'type = "fake"',
+        'script = "judge.json"',
+      ]),
+      "[variants.other]",
+      "n = 1",
+      "[claims.good]",
+      'text = "good"',
+      'measure = "good"',
+      'left = "only"',
+      'right = "other"',
+    ],
+  });
+  const single = paired
+    .replace(/\[routes\.judge2\][^[]*/, "")
+    .replace('agrees_with = "second"\n', "")
+    .replace(/\[checks\.second\][^[]*/, "");
+  const project = files(["GOOD"], single);
+  project["judge.json"] = JSON.stringify(markerScript({ text: "ready" }));
+  await withProject(project, async (directory) => {
+    const env = { ...process.env, [DOCTOR_CACHE_ENV]: join(directory, "cache") };
+    assert.equal((await runCli(["doctor"], { cwd: directory, env })).exitCode, 0);
+    await graded(directory);
+    const current = async () =>
+      JSON.parse((await runCli(["status", "--json"], { cwd: directory, env })).stdout);
+    assert.equal((await current()).final, true);
+    writeFileSync(join(directory, "molabel.toml"), paired);
+    const status = await current();
+    assert.equal(status.final, true, JSON.stringify(status.blockers));
+  });
 });

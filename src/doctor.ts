@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { canonicalJson, hashText } from "./records.ts";
@@ -137,38 +138,98 @@ function cacheKey(routes: readonly RouteSettings[], env: NodeJS.ProcessEnv): str
   );
 }
 
-interface Cached {
-  readonly key: string;
-  readonly result: Omit<DoctorResult, "fromCache">;
+interface CachedRoute {
+  readonly checkedAt: string;
+  readonly row: Omit<DoctorRow, "suggested">;
 }
 
-function readCache(file: string, key: string): Omit<DoctorResult, "fromCache"> | null {
+function readCached<T>(file: string): T | null {
   try {
-    const cached = JSON.parse(readFileSync(file, "utf8")) as Cached;
-    return cached.key === key ? cached.result : null;
+    return JSON.parse(readFileSync(file, "utf8")) as T;
   } catch {
     return null;
   }
 }
 
-function writeCache(file: string, cached: Cached): void {
+function routeFile(file: string, route: RouteSettings, env: NodeJS.ProcessEnv): string {
+  const keys = route.type === "openai-http" || route.type === "fake" ? [] : KNOWN_KEYS;
+  const keyNames = new Set([...keys, ...(route.keyEnv ? [route.keyEnv] : [])]);
+  const key = hashText(
+    canonicalJson({
+      v: CACHE_VERSION,
+      route: { ...route, command: route.command ?? null },
+      path: env.PATH ?? env.Path ?? "",
+      pathext: env.PATHEXT ?? "",
+      keys: [...keyNames].map((name) => [name, Boolean(env[name])]),
+    }),
+  );
+  return join(`${file}.routes`, `${key}.json`);
+}
+
+function writeRow(file: string, cached: CachedRoute): void {
   mkdirSync(dirname(file), { recursive: true });
-  // Written whole and then moved, so a reader never sees half a file.
-  const part = `${file}.${process.pid}.part`;
-  writeFileSync(part, JSON.stringify(cached, null, 2));
+  const part = `${file}.${randomUUID()}.part`;
+  writeFileSync(part, JSON.stringify(cached));
   renameSync(part, file);
 }
 
-/**
- * The cached result for these routes, PATH and keys, or null when doctor has not checked
- * them. Starts nothing and asks no model.
- */
+// A whole-table cache can supply rows only when its original settings can be verified.
+function cachedRows(
+  routes: readonly RouteSettings[],
+  env: NodeJS.ProcessEnv,
+  promote = false,
+): (CachedRoute | null)[] {
+  const file = cacheFile(env);
+  const rows = routes.map((route) => readCached<CachedRoute>(routeFile(file, route, env)));
+  if (rows.every(Boolean)) return rows;
+  const legacy = readCached<{ key: string; result: DoctorResult }>(file);
+  if (!Array.isArray(legacy?.result?.rows)) return rows;
+  const original = legacy.result.rows.flatMap(
+    (row) => routes.find((route) => route.name === row.name) ?? [],
+  );
+  if (original.length !== legacy.result.rows.length || cacheKey(original, env) !== legacy.key)
+    return rows;
+  return rows.map((entry, i) => {
+    const route = routes[i];
+    if (entry || !route) return entry;
+    const row = legacy.result.rows.find((row) => row.name === route.name);
+    if (!row) return null;
+    const saved = { checkedAt: legacy.result.checkedAt, row };
+    if (promote) writeRow(routeFile(file, route, env), saved);
+    return saved;
+  });
+}
+
+function table(
+  routes: readonly RouteSettings[],
+  env: NodeJS.ProcessEnv,
+  entries: CachedRoute[],
+  fromCache: boolean,
+): DoctorResult {
+  const rows = entries.map((entry) => entry.row);
+  const { judge, fallback } = suggest(rows);
+  const used = new Set(routes.flatMap((route) => route.keyEnv ?? []));
+  return {
+    // The oldest check is the age the whole table can claim.
+    checkedAt: entries.map((entry) => entry.checkedAt).sort()[0] ?? new Date().toISOString(),
+    fromCache,
+    rows: rows.map((row) => ({
+      ...row,
+      suggested: row.name === judge ? "judge" : row.name === fallback ? "fallback" : null,
+    })),
+    judge,
+    fallback,
+    unusedKeys: KNOWN_KEYS.filter((name) => (env[name] ?? "") !== "" && !used.has(name)),
+  };
+}
+
+/** Read the checked routes that still match, without probing missing routes. */
 export function cachedDoctor(
   routes: readonly RouteSettings[],
   env: NodeJS.ProcessEnv = process.env,
 ): DoctorResult | null {
-  const cached = readCache(cacheFile(env), cacheKey(routes, env));
-  return cached === null ? null : { ...cached, fromCache: true };
+  const rows = cachedRows(routes, env).filter((entry): entry is CachedRoute => entry !== null);
+  return rows.length ? table(routes, env, rows, true) : null;
 }
 
 export interface DoctorOptions {
@@ -178,38 +239,21 @@ export interface DoctorOptions {
   readonly now?: () => Date;
 }
 
-/**
- * Checks every route at once, each with its own 20 s test question, and caches the result
- * with the time it was checked. The cache is used while the routes, PATH and the set keys are
- * unchanged, unless `fresh`.
- */
 export async function doctor(options: DoctorOptions): Promise<DoctorResult> {
+  const { routes } = options;
   const env = options.env ?? process.env;
-  const file = cacheFile(env);
-  const key = cacheKey(options.routes, env);
-  if (!options.fresh) {
-    const cached = readCache(file, key);
-    if (cached !== null) {
-      return { ...cached, fromCache: true };
-    }
-  }
-  const checked = await Promise.all(
-    options.routes.map((settings) => checkRoute(makeRoute(settings, env))),
+  const cached = options.fresh ? [] : cachedRows(routes, env, true);
+  const checkedAt = (options.now?.() ?? new Date()).toISOString();
+  const entries = await Promise.all(
+    routes.map(async (route, index) => {
+      const found = cached[index];
+      if (found) return found;
+      const entry = { checkedAt, row: await checkRoute(makeRoute(route, env)) };
+      writeRow(routeFile(cacheFile(env), route, env), entry);
+      return entry;
+    }),
   );
-  const { judge, fallback } = suggest(checked);
-  const used = new Set(options.routes.flatMap((route) => route.keyEnv ?? []));
-  const result = {
-    checkedAt: (options.now?.() ?? new Date()).toISOString(),
-    rows: checked.map((row) => ({
-      ...row,
-      suggested: row.name === judge ? "judge" : row.name === fallback ? "fallback" : null,
-    })) satisfies DoctorRow[],
-    judge,
-    fallback,
-    unusedKeys: KNOWN_KEYS.filter((name) => (env[name] ?? "") !== "" && !used.has(name)),
-  };
-  writeCache(file, { key, result });
-  return { ...result, fromCache: false };
+  return table(routes, env, entries, cached.length === routes.length && cached.every(Boolean));
 }
 
 function ago(checkedAt: string, now: Date): string {

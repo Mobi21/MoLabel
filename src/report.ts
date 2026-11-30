@@ -40,6 +40,7 @@ import {
   RUNNER_PROTOCOL,
   type VerdictValue,
 } from "./records.ts";
+import { pendingLimits } from "./second-judge-limits.ts";
 import {
   type Bounds,
   type Decision,
@@ -276,6 +277,7 @@ export interface Report {
   readonly secondJudges?: readonly {
     readonly first: string;
     readonly second: string;
+    readonly usageLimit?: string;
     /** The share of items in the sample. */
     readonly sample: number;
     /** Items in the sample. */
@@ -801,6 +803,8 @@ export function makeReport(config: Config, store: Store | null): Report {
       notApplicable: 0,
       pending: 0,
     };
+    const limits = store ? pendingLimits(store, config.split, second) : null;
+    let usageLimit: string | undefined;
     for (const { trial, case: testCase } of agreementTrials) {
       const ones = wantedVerdicts(first, trial, testCase);
       const twos = wantedVerdicts(second, trial, testCase);
@@ -814,6 +818,7 @@ export function makeReport(config: Config, store: Store | null): Report {
         tally.sampled += 1;
         const a = verdicts.get(one.key)?.record.value.type;
         const b = verdicts.get(two.key)?.record.value.type;
+        if (b === undefined) usageLimit ??= limits?.get(two.key);
         if (a === undefined || b === undefined) {
           tally.pending += 1;
         } else if (a === "na" || b === "na") {
@@ -837,6 +842,7 @@ export function makeReport(config: Config, store: Store | null): Report {
       {
         first: first.name,
         second: second.name,
+        ...(usageLimit === undefined ? {} : { usageLimit }),
         sample: first.test.sample,
         ...tally,
         interval: wilson(tally.agreed, tally.compared),
@@ -1372,6 +1378,8 @@ export function reportText(
       "",
       `Judge ${entry.first} against second judge ${entry.second}, on ${entry.sampled} sampled items (${percent(entry.sample)} of items); it gates nothing`,
     );
+    if (entry.usageLimit !== undefined)
+      lines.push(`  Second judge ${entry.second} paused at a usage limit: ${entry.usageLimit}.`);
     if (entry.status !== null) {
       lines.push(
         `  Second judge ${entry.second} is not asked until it passes its check: ${entry.status}.`,

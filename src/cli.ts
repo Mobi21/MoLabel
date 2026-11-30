@@ -8,6 +8,7 @@ import {
   CONFIG_FILE,
   type Config,
   gradingFiles,
+  knownAnswerFiles,
   loadConfig,
   onTree,
   PRACTICE,
@@ -64,6 +65,7 @@ import {
   type Repo,
   resolveRef,
   SubmoduleError,
+  savedCalibrationTree,
   workingTreeHash,
 } from "./variants.ts";
 import {
@@ -305,7 +307,7 @@ function loadProject(project: string, config: Config, requireVariants = true): P
     return { config: onTree(config, null), repo, tree: null, untracked };
   }
   try {
-    const tree = workingTreeHash(project, repo, config.inputs, gradingFiles(config));
+    const tree = projectTree(project, repo, config);
     return { config: onTree(config, tree), repo, tree, untracked: null };
   } catch (error) {
     if (!(error instanceof SubmoduleError)) {
@@ -314,6 +316,26 @@ function loadProject(project: string, config: Config, requireVariants = true): P
     const untracked = `This repository has initialized submodules (${error.paths.join(", ")}), and molabel cannot see edits inside a submodule yet, so it does not hash the tree: edits to the project's files do not make stored trials stale.`;
     return { config: onTree(config, null), repo, tree: null, untracked };
   }
+}
+
+function projectTree(project: string, repo: Repo, config: Config, commit?: string): Hash {
+  const known = knownAnswerFiles(config);
+  const grading = gradingFiles(config, known);
+  const tree =
+    commit === undefined
+      ? workingTreeHash(project, repo, config.inputs, grading)
+      : commitTreeHash(project, repo, commit, config.inputs, grading);
+  if (!known.length) return tree;
+  return withStoredRecords(project, (store) =>
+    savedCalibrationTree(
+      project,
+      repo,
+      config.inputs,
+      known,
+      tree,
+      store?.list("variant").map((v) => v.record.tree) ?? [],
+    ),
+  );
 }
 
 /**
@@ -326,11 +348,11 @@ function discardIfChanged(
   store: Store,
   project: string,
   repo: Repo,
-  config: Pick<Config, "inputs" | "casesPath" | "keysPath" | "allCases" | "checks">,
+  config: Config,
   before: Hash,
   trials: readonly TrialRecord[],
 ): string | null {
-  const after = workingTreeHash(project, repo, config.inputs, gradingFiles(config));
+  const after = projectTree(project, repo, config);
   if (after === before) {
     return null;
   }
@@ -1173,16 +1195,10 @@ async function compareCommand(
   const lock = takeRunLock(join(project, STORE_DIR));
   try {
     const target = resolveRef(repo, ref);
-    const before = workingTreeHash(project, repo, loaded.inputs, gradingFiles(loaded));
+    const before = projectTree(project, repo, loaded);
     const working = variantOn(WORKING_TREE, settings, before);
     // The ref's tree, without molabel.toml and the cases file, as the working tree's is hashed.
-    const refTree = commitTreeHash(
-      project,
-      repo,
-      target.commit,
-      loaded.inputs,
-      gradingFiles(loaded),
-    );
+    const refTree = projectTree(project, repo, loaded, target.commit);
     const other = variantOn(ref, settings, refTree);
     const lines = [
       `Comparing the working tree (tree ${before.slice(0, 12)}) with ${ref} (commit ${target.commit.slice(0, 12)}, tree ${refTree.slice(0, 12)}).`,
