@@ -146,3 +146,48 @@ test("clean removes the worktree compare made and names a folder it did not make
     assert.deepEqual(readdirSync(unknown), ["sentinel"]);
   });
 });
+
+test("a grading edit reruns no trial, unless inputs lists the file; a source edit reruns", async () => {
+  await withCommitted(async (_box, project) => {
+    const status = async () => (await runCli(["run"], { cwd: project })).stdout;
+    await runCli(["run", "--go"], { cwd: project });
+    assert.match(await status(), /1 done, 0 to run/);
+    writeFileSync(join(project, "molabel.toml"), `${CONFIG}\n# a grading edit\n`);
+    assert.match(await status(), /1 done, 0 to run/);
+    // A run command that reads molabel.toml lists it in inputs, and then an edit to it counts.
+    writeFileSync(join(project, "molabel.toml"), `inputs = ["molabel.toml"]\n${CONFIG}`);
+    await runCli(["run", "--go"], { cwd: project });
+    assert.match(await status(), /1 done, 0 to run/);
+    writeFileSync(join(project, "molabel.toml"), `inputs = ["molabel.toml"]\n${CONFIG}\n# edit\n`);
+    assert.match(await status(), /0 done, 1 to run/);
+    writeFileSync(join(project, "agent.mjs"), `${AGENT}// edited\n`);
+    assert.match(await status(), /0 done, 1 to run/);
+  });
+});
+
+test("a cases file outside the repository does not stop run or compare", async () => {
+  await withCommitted(async (box, project) => {
+    writeFileSync(join(box, "cases.jsonl"), '{"id":"c1","input":"1"}\n');
+    writeFileSync(
+      join(project, "molabel.toml"),
+      CONFIG.replace('"cases.jsonl"', '"../cases.jsonl"'),
+    );
+    git(project, "commit", "-qam", "cases outside");
+    const ran = await runCli(["run", "--go"], { cwd: project });
+    assert.equal(ran.exitCode, EXIT_OK, ran.stderr);
+    const compared = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
+    assert.equal(JSON.parse(compared.stdout).identical, true);
+  });
+});
+
+test("compare against a ref whose molabel.toml differs hashes its tree", async () => {
+  await withCommitted(async (_box, project) => {
+    writeFileSync(join(project, "molabel.toml"), `${CONFIG}\n# a grading edit\n`);
+    git(project, "commit", "-qam", "two");
+    const compared = await runCli(["compare", "HEAD~1", "--json"], { cwd: project });
+    assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
+    // Only molabel.toml differs, and both trees leave it out.
+    assert.equal(JSON.parse(compared.stdout).identical, true);
+  });
+});

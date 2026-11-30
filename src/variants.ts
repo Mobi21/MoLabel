@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { STORE_FOLDER } from "./config.ts";
 import type { Hash } from "./records.ts";
 
@@ -92,9 +92,10 @@ export function findRepo(project: string): Repo | null {
  * A clean checkout with no untracked files or inputs gives the tree of HEAD. Throws
  * `SubmoduleError` when the tree would hold an initialized submodule or nested repository.
  *
- * The files in `grading`, molabel.toml and the cases file, are left out: what in them can change
- * a trial is already in the case keys, the variant settings and the evaluation hash, and the
- * rest only grades, so an edit to a key, a part, a check or a claim reruns no trial.
+ * The files in `grading`, molabel.toml and the cases file, are left out unless `inputs` lists
+ * them: what in them can change a trial is already in the case keys, the variant settings and
+ * the evaluation hash, and the rest only grades, so an edit to a part, a check or a claim reruns
+ * no trial. A grading file outside the repository is not in the tree anyway.
  */
 export function workingTreeHash(
   project: string,
@@ -112,22 +113,13 @@ export function workingTreeHash(
     // No exclude pathspec here: git refuses one that names an ignored folder, and the store
     // folder is removed from the copy below.
     git(["add", "--all", "--", ":/"], project, env);
+    removeFromIndex(repo, leftOut(project, repo, inputs, grading), env);
     const present = inputs.filter((input) => existsSync(join(project, input)));
     if (present.length > 0) {
       git(["--literal-pathspecs", "add", "--force", "--", ...present], project, env);
     }
     git(
-      [
-        "--literal-pathspecs",
-        "rm",
-        "-r",
-        "--cached",
-        "-q",
-        "--ignore-unmatch",
-        "--",
-        STORE_FOLDER,
-        ...grading,
-      ],
+      ["--literal-pathspecs", "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", STORE_FOLDER],
       project,
       env,
     );
@@ -146,27 +138,55 @@ export function workingTreeHash(
 }
 
 /**
- * A commit's tree without the files in `grading`, paths relative to `project`, so it can be
- * compared with `workingTreeHash`, which leaves them out too. With none, the commit's tree.
+ * The files in `grading`, paths relative to `project`, that a tree leaves out, as paths from
+ * the top of the repository: those inside it that `inputs` does not list.
+ */
+function leftOut(
+  project: string,
+  repo: Repo,
+  inputs: readonly string[],
+  grading: readonly string[],
+): string[] {
+  // From the top by the project folder's prefix, so two spellings of one folder never differ.
+  const fromTop = (file: string) =>
+    posix.normalize(repo.prefix + relative(project, resolve(project, file)).split(sep).join("/"));
+  const listed = new Set(inputs.map(fromTop));
+  return grading
+    .map(fromTop)
+    .filter(
+      (path) =>
+        !listed.has(path) &&
+        path !== ".." &&
+        !path.startsWith("../") &&
+        !posix.isAbsolute(path) &&
+        !isAbsolute(path),
+    );
+}
+
+/** Drops paths from the index `env` names, whatever state they are in on disk. */
+function removeFromIndex(repo: Repo, paths: readonly string[], env: NodeJS.ProcessEnv): void {
+  if (paths.length > 0) {
+    git(["update-index", "--force-remove", "--", ...paths], repo.root, env);
+  }
+}
+
+/**
+ * A commit's tree hashed as `workingTreeHash` hashes the working tree: without the files in
+ * `grading` that `inputs` does not list, so identical trees compare equal.
  */
 export function commitTreeHash(
   project: string,
   repo: Repo,
   commit: string,
+  inputs: readonly string[],
   grading: readonly string[],
 ): Hash {
   const folder = mkdtempSync(join(tmpdir(), "molabel-index-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: join(folder, "index") };
     git(["read-tree", commit], repo.root, env);
-    if (grading.length > 0) {
-      git(
-        ["--literal-pathspecs", "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ...grading],
-        project,
-        env,
-      );
-    }
-    return git(["write-tree"], project, env).trim();
+    removeFromIndex(repo, leftOut(project, repo, inputs, grading), env);
+    return git(["write-tree"], repo.root, env).trim();
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

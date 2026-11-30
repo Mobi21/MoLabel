@@ -1064,7 +1064,7 @@ async function compareCommand(
     const before = workingTreeHash(project, repo, loaded.inputs, gradingFiles(loaded));
     const working = variantOn(WORKING_TREE, settings, before);
     // The ref's tree, without molabel.toml and the cases file, as the working tree's is hashed.
-    const refTree = commitTreeHash(project, repo, target.commit, gradingFiles(loaded));
+    const refTree = commitTreeHash(project, repo, target.commit, loaded.inputs, gradingFiles(loaded));
     const other = variantOn(ref, settings, refTree);
     const lines = [
       `Comparing the working tree (tree ${before.slice(0, 12)}) with ${ref} (commit ${target.commit.slice(0, 12)}, tree ${refTree.slice(0, 12)}).`,
