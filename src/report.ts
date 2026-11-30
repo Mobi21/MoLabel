@@ -902,7 +902,7 @@ export function makeReport(
   for (const trial of finished.values()) {
     const variant = inScope.get(trial.key);
     if (trial.record.source !== undefined && variant !== undefined) {
-      const at = `${trial.record.source} ${variant}`;
+      const at = `${trial.record.source}\0${variant}`;
       const entry = imported.get(at) ?? { source: trial.record.source, variant, trials: 0 };
       imported.set(at, { ...entry, trials: entry.trials + 1 });
     }
