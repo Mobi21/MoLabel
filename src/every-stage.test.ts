@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { EXIT_CONFIG, EXIT_OK, runCli } from "./cli.ts";
 import { loadConfig } from "./config.ts";
 import { withProject } from "./project.test-data.ts";
+import { Store } from "./store.ts";
 
 const lines = (rows: readonly object[]) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 
@@ -245,4 +246,103 @@ test("a person check on several stages, and a bad list of stages, are refused at
       },
     );
   }
+});
+
+const SAME = `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+for (const stage of JSON.parse(process.env.MOLABEL_STAGES)) {
+  writeFileSync(join(process.env.MOLABEL_OUTPUT, stage), "same");
+}
+`;
+// Yes on stage a, no on stage b, for the whole output or for every part.
+const BY_STAGE = `import { readFileSync, writeFileSync } from "node:fs";
+const answer = process.env.MOLABEL_STAGE === "a" ? "yes" : "no";
+if (process.env.MOLABEL_PARTS_FILE) {
+  const answers = {};
+  for (const part of JSON.parse(readFileSync(process.env.MOLABEL_PARTS_FILE, "utf8"))) answers[part.id] = answer;
+  writeFileSync(process.env.MOLABEL_ANSWER_FILE, JSON.stringify(answers));
+} else {
+  writeFileSync(process.env.MOLABEL_ANSWER_FILE, answer);
+}
+`;
+
+function sameProject(parts: boolean): Record<string, string> {
+  return {
+    "molabel.toml": [
+      `run = ${JSON.stringify([process.execPath, "{project}/agent.mjs"])}`,
+      'cases = "cases.jsonl"',
+      'stages = ["a", "b"]',
+      "[variants.left]",
+      "x = 1",
+      "[variants.right]",
+      "x = 2",
+      "[checks.by-stage]",
+      'stage = "*"',
+      'type = "command"',
+      ...(parts ? ['parts = "lines"'] : []),
+      `command = ${JSON.stringify([process.execPath, "{project}/check.mjs"])}`,
+    ].join("\n"),
+    "cases.jsonl": JSON.stringify({
+      id: "c0",
+      input: "x",
+      ...(parts ? { parts: { lines: [{ id: "p1" }, { id: "p2" }] } } : {}),
+    }),
+    "agent.mjs": SAME,
+    "check.mjs": BY_STAGE,
+  };
+}
+
+test("a check on several stages answers each stage, even when two stages write the same bytes", async () => {
+  for (const parts of [false, true]) {
+    await withProject(sameProject(parts), async (directory) => {
+      await runCli(["run", "--go"], { cwd: directory });
+      const graded = JSON.parse((await runCli(["grade", "--json"], { cwd: directory })).stdout);
+      // Two variants, two stages: stage a yes and stage b no on each, per part when on parts.
+      const per = parts ? 2 : 1;
+      assert.equal(graded.yes, 2 * per, JSON.stringify(graded));
+      assert.equal(graded.no, 2 * per, JSON.stringify(graded));
+      const report = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+      const [left] = report.checks[0].variants;
+      assert.equal(left.yes, per);
+      assert.equal(left.no, per);
+    });
+  }
+});
+
+test("a claim whose check has no planned slot says nothing applies and stores no look", async () => {
+  const files = {
+    "molabel.toml": config('["r2"]'),
+    "cases.jsonl": Array.from({ length: 8 }, (_, index) =>
+      JSON.stringify({
+        id: `c${index}`,
+        input: `input ${index}`,
+        family: `f${index}`,
+        group: `g${index}`,
+        stages: ["r1"],
+        parts: { lines: [{ id: "a" }] },
+      }),
+    ).join("\n"),
+  };
+  await withProject(files, async (directory) => {
+    // No import row can name a check with no slot, so the trials come from a run.
+    writeFileSync(
+      join(directory, "agent.mjs"),
+      `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+for (const stage of JSON.parse(process.env.MOLABEL_STAGES)) writeFileSync(join(process.env.MOLABEL_OUTPUT, stage), "x");
+`,
+    );
+    await runCli(["run", "--go"], { cwd: directory });
+    const report = JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout);
+    const decision = report.claims.list[0].decision;
+    assert.equal(decision.state, "nothing applies", JSON.stringify(decision));
+    const store = new Store(join(directory, ".molabel"));
+    const looks = store.count("decision");
+    store.close();
+    assert.equal(looks, 0, "no look is stored");
+    assert.match(
+      (await runCli(["report"], { cwd: directory })).stdout,
+      /the check applies to no planned case/,
+    );
+  });
 });

@@ -82,18 +82,12 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
     kind: "verdict",
     check: check.key,
     outputs: output === null ? [] : [output],
-    // A trial that did not write the stage gets a verdict of its own. On a check on several
-    // stages the stage is named too, so each missing stage has its own verdict.
-    context:
-      output === null
-        ? check.perStage
-          ? hashJson({ trial: trial.key, stage: check.stage })
-          : trial.key
-        : check.test.key
-          ? testCase.record.key
-          : null,
+    // A trial that did not write the stage gets a verdict of its own.
+    context: output === null ? trial.key : check.test.key ? testCase.record.key : null,
     grader: graderOf(check, trial.record),
     note: null,
+    // A check on several stages names the stage on every verdict, parts included.
+    ...(check.perStage ? { stage: check.stage } : {}),
   };
   const key = keyOf({ ...verdict, value: { type: "yes" } });
   return { check, case: testCase, output, key, verdict, part: null };

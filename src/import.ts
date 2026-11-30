@@ -354,8 +354,13 @@ export function importVerdicts(
       graders.set(keyOf(grader), grader);
     }
   }
-  records.push(...graders.values());
-  contents.push(...texts);
+  // One grader per source and check, and one text per source: both grow with the file.
+  for (const grader of graders.values()) {
+    records.push(grader);
+  }
+  for (const text of texts) {
+    contents.push(text);
+  }
   const newTrials = [...slots.values()].filter((slot) => !store.has("trial", slot.trialKey)).length;
   const newVerdicts = [...verdicts.keys()].filter((key) => !before.has(key)).length;
   for (const entry of verdicts.values()) {

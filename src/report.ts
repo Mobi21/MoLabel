@@ -760,8 +760,10 @@ export function makeReport(
       });
     }
     // Only a finished claim can say the check applies nowhere: while trials or grading remain,
-    // a slot left out now may yet be compared, so it stays interim like any other claim.
-    if (finished && expected === 0 && leftOut > 0) {
+    // a slot left out now may yet be compared, so it stays interim like any other claim. Zero
+    // slots to compare is "nothing applies" whether every slot was left out or the plan has
+    // none, and stores no look.
+    if (finished && expected === 0) {
       return { state: "nothing applies", leftOut };
     }
     const difference = evaluationDifference(
@@ -948,7 +950,9 @@ export function claimHeadline(claim: ClaimEntry, report: Report): string {
     return `refused: ${decision.difference}.`;
   }
   if (decision.state === "nothing applies") {
-    return `cannot tell: the check does not apply to any of its ${decision.leftOut} slots, so there is nothing to compare.`;
+    return decision.leftOut === 0
+      ? "cannot tell: the check applies to no planned case, so there is nothing to compare."
+      : `cannot tell: the check does not apply to any of its ${decision.leftOut} slots, so there is nothing to compare.`;
   }
   if (decision.state === "skipped") {
     return 'skipped: its check is for a person, and people = "none".';

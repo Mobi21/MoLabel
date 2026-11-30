@@ -1247,7 +1247,10 @@ async function compareCommand(
         return early(EXIT_TRIALS_FAILED, `molabel: ${changed}\n`);
       }
       const graded = await grade(config, project, store, options.stop, options.routes);
-      lines.push(...gradeText(graded, config).trimEnd().split("\n"));
+      // One line per problem trial, so the count grows with the trials.
+      for (const line of gradeText(graded, config).trimEnd().split("\n")) {
+        lines.push(line);
+      }
       markLimit(project, graded.limit);
       if (graded.limit !== null) {
         return early(EXIT_LIMITED, `molabel: ${limitLine(graded.limit)}\n`);
