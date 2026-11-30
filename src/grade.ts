@@ -77,8 +77,8 @@ export function graderOf(check: Check, trial: TrialRecord): Hash {
 }
 
 /** Verdicts for equal outputs can be shared only within one split. */
-export function splitContext(split: string | undefined, context: Hash | null): Hash | null {
-  return split === undefined ? context : hashJson({ split, context });
+export function splitContext(split: string | undefined, context: Hash | null): Hash {
+  return hashJson({ split: split ?? "practice", context });
 }
 
 export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Case): Wanted {

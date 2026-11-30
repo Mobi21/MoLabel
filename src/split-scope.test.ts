@@ -7,6 +7,7 @@ import { judgeConfig, recording } from "./judge.test-data.ts";
 import { readKnown } from "./judge.ts";
 import { withProject } from "./project.test-data.ts";
 import { asPage, raw, reviewFiles } from "./review/review.test-data.ts";
+import { Store } from "./store.ts";
 
 function fixture(pick = false) {
   const files = reviewFiles();
@@ -184,5 +185,25 @@ test("default gold destinations distinguish split names differing only in case",
     const upper = await cli(cwd, "gold", "--split", "Exam", "--unseal");
     assert.equal(upper.exitCode, 0, upper.stderr);
     assert.notEqual(lower.stdout.toLowerCase(), upper.stdout.toLowerCase());
+  });
+});
+
+test("practice cannot reuse an unscoped person verdict for a matching output", async () => {
+  const files = fixture();
+  files["cases.jsonl"] += `\n${JSON.stringify({ id: "p", input: "1", key: "practice-key" })}`;
+  await withProject(files, async (cwd) => {
+    await cli(cwd, "run", "--go", "--split", "exam", "--unseal");
+    await review(cwd, "yes");
+    const store = new Store(join(cwd, ".molabel"));
+    try {
+      const answered = store.list("verdict")[0];
+      assert.ok(answered);
+      store.commit({ records: [{ ...answered.record, context: null, note: "exam-only note" }] });
+    } finally {
+      store.close();
+    }
+    await cli(cwd, "run", "--go");
+    await cli(cwd, "gold");
+    assert.doesNotMatch(readFileSync(join(cwd, "gold", "fine.jsonl"), "utf8"), /exam-only note/);
   });
 });
