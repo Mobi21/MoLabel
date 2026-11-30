@@ -1,6 +1,14 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { appliesToAny, type Check, type Config, type JudgeTest } from "./config.ts";
+import {
+  appliesToAny,
+  atStage,
+  type Check,
+  type Config,
+  checkApplies,
+  checkStages,
+  type JudgeTest,
+} from "./config.ts";
 import { type JudgeItem, judgePrompt, quoteFound, readJudgeReply } from "./judge-prompt.ts";
 import {
   type CalibrationRecord,
@@ -71,7 +79,19 @@ export function judgeNeeded(
       (!testCase.record.heldOut || heldOut || ran.has(testCase.key)) &&
       !(slotsPerCase > 0 && (imported.get(testCase.key)?.size ?? 0) >= slotsPerCase),
   );
-  return appliesToAny(check, askable);
+  if (check.test.type !== "judge" || !check.test.context) {
+    return appliesToAny(check, askable);
+  }
+  // A slot whose context cannot be read is "unknown" without asking the judge, so only a stage
+  // with readable context needs it.
+  return askable.some((testCase) =>
+    checkStages(check, testCase).some((stage) => {
+      const source = testCase.context?.get(stage)?.read();
+      return (
+        source !== undefined && "text" in source && checkApplies(atStage(check, stage), testCase)
+      );
+    }),
+  );
 }
 
 export function isJudge(check: Check): check is JudgeCheck {
@@ -86,8 +106,16 @@ export interface ItemVerdict {
 
 export type BatchResult =
   | { readonly kind: "answered"; readonly verdicts: ItemVerdict[]; readonly usage: UsageRecord[] }
-  /** The route reported a usage limit. Nothing about the items is known, so nothing is stored. */
-  | { readonly kind: "limit"; readonly message: string; readonly usage: UsageRecord[] }
+  /**
+   * The route reported a usage limit. `verdicts`, when given, holds the items already answered
+   * before it, in order, and null for each item still to ask; without it nothing is known.
+   */
+  | {
+      readonly kind: "limit";
+      readonly message: string;
+      readonly usage: UsageRecord[];
+      readonly verdicts?: (ItemVerdict | null)[];
+    }
   | { readonly kind: "stopped" };
 
 /**
@@ -113,14 +141,29 @@ export async function askJudge(
   if (again.length === 0) {
     return strip(first);
   }
+  // The quote retry is the one extra call: a reply it cannot read is not asked again.
   const retry = await askBatch(
     check,
     again.map((index) => items[index] as JudgeItem),
     routes,
     stop,
+    1,
   );
-  if (retry.kind !== "answered") {
-    return retry.kind === "stopped" ? retry : { ...retry, usage: [...first.usage, ...retry.usage] };
+  if (retry.kind === "stopped") {
+    return retry;
+  }
+  if (retry.kind === "limit") {
+    // The items answered with a found quote, or with no, stand; only the others are left.
+    const kept = strip({ ...first, usage: [] });
+    const pending = new Set(again);
+    return {
+      kind: "limit",
+      message: retry.message,
+      usage: [...first.usage, ...retry.usage],
+      verdicts: (kept.kind === "answered" ? kept.verdicts : []).map((entry, index) =>
+        pending.has(index) ? null : entry,
+      ),
+    };
   }
   const verdicts = [...first.verdicts];
   again.forEach((index, at) => {
@@ -148,7 +191,10 @@ type QuotedResult =
   | { readonly kind: "limit"; readonly message: string; readonly usage: UsageRecord[] }
   | { readonly kind: "stopped" };
 
-/** The verdicts as stored: a "yes" with a found quote keeps it in its note. */
+/** How much of a quote a note keeps; the whole quote is what is checked. */
+const NOTE_QUOTE = 300;
+
+/** The verdicts as stored: a "yes" with a found quote keeps it, shortened, in its note. */
 function strip(result: QuotedResult): BatchResult {
   if (result.kind !== "answered") {
     return result;
@@ -159,7 +205,7 @@ function strip(result: QuotedResult): BatchResult {
       value,
       note:
         value.type === "yes" && quote !== null
-          ? `${note === null ? "" : `${note} `}Quote: "${quote}"`
+          ? `${note === null ? "" : `${note} `}Quote: "${quote.length > NOTE_QUOTE ? `${quote.slice(0, NOTE_QUOTE)}...` : quote}"`
           : note,
     })),
   };
@@ -177,6 +223,7 @@ async function askBatch(
   items: readonly JudgeItem[],
   routes: RouteMaker,
   stop?: AbortSignal,
+  attempts = 2,
 ): Promise<QuotedResult> {
   const route = routes(check.test.route);
   const prompt = judgePrompt(check.test.question, items, { quote: check.test.quote });
@@ -184,7 +231,7 @@ async function askBatch(
   const all = (reason: string): QuotedVerdict[] =>
     items.map(() => ({ value: { type: "unknown", reason }, note: null, quote: null }));
   let problem = "";
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const answer = await route.ask(prompt, {
       timeoutMs: Math.round(check.test.route.timeoutS * 1000),
       ...(stop === undefined ? {} : { stop }),
@@ -212,6 +259,7 @@ async function askBatch(
       grader: check.graderKey,
       prompt: hashText(prompt),
       at: new Date().toISOString(),
+      call: nextCall(),
       inputTokens: answer.usage.inputTokens,
       outputTokens: answer.usage.outputTokens,
       costUsd: answer.usage.costUsd,
@@ -224,14 +272,29 @@ async function askBatch(
         verdicts: read.map((entry) => ({
           value: entry.value,
           note: entry.reason,
-          quote: entry.quote,
+          // A quote the check did not ask for is ignored.
+          quote: check.test.quote ? entry.quote : null,
         })),
         usage,
       };
     }
     problem = "the judge's reply held no verdicts in the asked form";
   }
-  return { kind: "answered", verdicts: all(`${problem}, twice`), usage };
+  return {
+    kind: "answered",
+    verdicts: all(attempts === 1 ? problem : `${problem}, twice`),
+    usage,
+  };
+}
+
+/**
+ * Each judge call this process makes, counted from a random start, so two calls with the same
+ * prompt in the same millisecond still have keys of their own.
+ */
+let calls = Math.floor(Math.random() * 2 ** 32);
+function nextCall(): number {
+  calls += 1;
+  return calls;
 }
 
 /** One known-answer item: an output, the key the judge may see, and the right answer. */

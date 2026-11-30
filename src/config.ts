@@ -174,7 +174,18 @@ export interface Case {
    * every stage the case has, or a file per stage. Grading-side like the key: never given to
    * the run command and not part of the case's key. Null when the case names none.
    */
-  readonly context: ReadonlyMap<string, ContextText> | null;
+  readonly context: ReadonlyMap<string, ContextFile> | null;
+}
+
+/**
+ * A case's context file: its path as written, its full path, and `read`, which reads it the
+ * first time it is called and gives the same result after, so a command that never needs a
+ * context never reads one, and one that does reads each file once.
+ */
+export interface ContextFile {
+  readonly file: string;
+  readonly path: string;
+  readonly read: () => ContextText;
 }
 
 /** A context file as read: its text and content hash, or why it could not be read. */
@@ -361,24 +372,34 @@ export function parseCases(
   declared: readonly string[],
   folder: string = dirname(file),
 ): Case[] {
-  // Each context file is read once, however many cases or stages name it.
-  const read = new Map<string, ContextText>();
-  const readContext = (path: string): ContextText => {
+  // One handle per context file, however many cases or stages name it; it reads on first use.
+  const handles = new Map<string, ContextFile>();
+  const readContext = (path: string): ContextFile => {
     const full = isAbsolute(path) ? path : join(folder, path);
-    let found = read.get(full);
-    if (found === undefined) {
-      try {
-        const text = readFileSync(full, "utf8");
-        found = { text, hash: hashText(text), file: path };
-      } catch (error) {
-        found = {
-          error: `cannot read the context file ${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`,
-          file: path,
-        };
-      }
-      read.set(full, found);
+    let handle = handles.get(full);
+    if (handle === undefined) {
+      let found: ContextText | undefined;
+      handle = {
+        file: path,
+        path: full,
+        read: () => {
+          if (found === undefined) {
+            try {
+              const text = readFileSync(full, "utf8");
+              found = { text, hash: hashText(text), file: path };
+            } catch (error) {
+              found = {
+                error: `cannot read the context file ${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`,
+                file: path,
+              };
+            }
+          }
+          return found;
+        },
+      };
+      handles.set(full, handle);
     }
-    return found;
+    return handle;
   };
   const cases: Case[] = [];
   const idLines = new Map<string, number>();
@@ -513,7 +534,7 @@ export function parseCases(
       ...(own === null ? {} : { stages: own }),
     };
     const has = own ?? declared;
-    let context: Map<string, ContextText> | null = null;
+    let context: Map<string, ContextFile> | null = null;
     if (fields.context !== undefined) {
       const value = fields.context;
       context = new Map();
@@ -588,8 +609,38 @@ export function appliesToAny(
  * working-tree hash leaves them out, since what in them can change a trial is already in the
  * case keys, the variant settings and the evaluation hash.
  */
-export function gradingFiles(config: Pick<Config, "casesPath">): string[] {
-  return [CONFIG_FILE, config.casesPath];
+export function gradingFiles(config: Pick<Config, "casesPath" | "cases" | "checks">): string[] {
+  const files = new Set([CONFIG_FILE, config.casesPath]);
+  // A case's context files, and each judge's known-answer items with the context files they
+  // name, only grade too.
+  for (const testCase of config.cases) {
+    for (const source of testCase.context?.values() ?? []) {
+      files.add(source.path);
+    }
+  }
+  for (const check of config.checks) {
+    if (check.test.type !== "judge" || check.test.known === null) {
+      continue;
+    }
+    files.add(check.test.known);
+    let text = "";
+    try {
+      text = readFileSync(check.test.known, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      try {
+        const named = (JSON.parse(line) as { context_file?: unknown }).context_file;
+        if (typeof named === "string" && named !== "") {
+          files.add(isAbsolute(named) ? named : join(dirname(check.test.known), named));
+        }
+      } catch {
+        // A line that is not JSON names no file; calibrate says what is wrong with it.
+      }
+    }
+  }
+  return [...files];
 }
 
 /** Reads `molabel.toml` and the cases it names from a project folder. */

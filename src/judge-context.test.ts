@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { EXIT_OK, runCli } from "./cli.ts";
 import { atStage, type Case, type Check, loadConfig } from "./config.ts";
 import { contextFor } from "./grade.ts";
+import { askJudge, type JudgeCheck } from "./judge.ts";
 import { withProject } from "./project.test-data.ts";
+import { keyOf, type UsageRecord } from "./records.ts";
 import type { Route, RouteSettings } from "./routes/types.ts";
 import { Store } from "./store.ts";
 
@@ -378,5 +381,194 @@ test("a case's context may be one file for every stage, or a file per stage", as
     assert.equal(shown(one, "r2"), "SHARED");
     assert.equal(shown(each, "r1"), "FIRST");
     assert.equal(shown(each, "r2"), "case each names no context for stage r2");
+  });
+});
+
+/** A route that answers each call with the next of `answers`, and counts the calls. */
+function replies(answers: readonly (string | { limit: string } | { malformed: string })[]) {
+  let calls = 0;
+  const maker = (settings: RouteSettings): Route => ({
+    settings,
+    detect: async () => ({ installed: true, version: null, login: "not needed", detail: null }),
+    limits: async () => "unknown",
+    ask: async () => {
+      const answer = answers[Math.min(calls, answers.length - 1)];
+      calls += 1;
+      if (typeof answer === "object" && "limit" in answer) {
+        return { ok: false, kind: "limit", message: answer.limit, seconds: 0 };
+      }
+      if (typeof answer === "object") {
+        return { ok: false, kind: "malformed", message: answer.malformed, seconds: 0 };
+      }
+      return {
+        ok: true,
+        text: answer as string,
+        usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 },
+        seconds: 0,
+      };
+    },
+  });
+  return { maker, calls: () => calls };
+}
+
+const said = (...verdicts: object[]) =>
+  JSON.stringify({ verdicts: verdicts.map((entry, index) => ({ item: index + 1, ...entry })) });
+
+const judgeOf = (directory: string, toml: string) => {
+  writeFileSync(join(directory, "molabel.toml"), toml);
+  return loadConfig(directory).checks[0] as JudgeCheck;
+};
+
+test("in a git project, editing a context file or a known item's context file reruns no trial", async () => {
+  const files = {
+    ...project(),
+    "known.jsonl": known(() => ({ context: undefined, context_file: "known-context.txt" })),
+    "known-context.txt": "WANT: sky is blue",
+  };
+  await withProject(files, async (directory) => {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], {
+        cwd: directory,
+        stdio: "ignore",
+      });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    await runCli(["run", "--go"], { cwd: directory });
+    writeFileSync(join(directory, "ctx/c0.txt"), "WANT: something else");
+    writeFileSync(join(directory, "known-context.txt"), "WANT: something else");
+    assert.match((await runCli(["run"], { cwd: directory })).stdout, /16 done, 0 to run/);
+  });
+});
+
+test("the whole quote is checked, not a shortened one", async () => {
+  await withProject(project(), async (directory) => {
+    const check = judgeOf(directory, config({ quote: true }));
+    const output = "a".repeat(300);
+    const route = replies([said({ answer: "yes", quote: `${output} Fiction` })]);
+    const result = await askJudge(check, [{ output, key: null, context: "c" }], route.maker);
+    assert.equal(result.kind === "answered" && result.verdicts[0]?.value.type, "unknown");
+  });
+});
+
+test("a usage limit on the quote retry keeps the answers already given", async () => {
+  await withProject(project(), async (directory) => {
+    const check = judgeOf(directory, config({ quote: true, batch: 2 }));
+    const items = [
+      { output: "one", key: null, context: "c" },
+      { output: "two", key: null, context: "c" },
+    ];
+    const route = replies([said({ answer: "no" }, { answer: "yes" }), { limit: "out of credit" }]);
+    const result = await askJudge(check, items, route.maker);
+    assert.equal(result.kind, "limit");
+    const kept = result.kind === "limit" ? result.verdicts : undefined;
+    assert.equal(kept?.[0]?.value.type, "no");
+    assert.equal(kept?.[1], null);
+  });
+});
+
+test("the quote retry is the one extra call: a garbled retry reply leaves the item unknown", async () => {
+  await withProject(project(), async (directory) => {
+    const check = judgeOf(directory, config({ quote: true }));
+    const route = replies([said({ answer: "yes" }), "no json here", said({ answer: "no" })]);
+    const result = await askJudge(check, [{ output: "x", key: null, context: "c" }], route.maker);
+    assert.equal(route.calls(), 2);
+    assert.equal(result.kind === "answered" && result.verdicts[0]?.value.type, "unknown");
+  });
+});
+
+test("two calls with the same prompt at the same moment are two usage records", async () => {
+  await withProject(project(), async (directory) => {
+    const check = judgeOf(directory, config());
+    const route = replies([said({ answer: "no" })]);
+    const item = { output: "x", key: null, context: "c" };
+    const keys = [];
+    for (let call = 0; call < 2; call += 1) {
+      const result = await askJudge(check, [item], route.maker);
+      const usage = (result as { usage: UsageRecord[] }).usage[0] as UsageRecord;
+      keys.push(keyOf({ ...usage, at: "2026-01-01T00:00:00.000Z" }));
+    }
+    assert.notEqual(keys[0], keys[1]);
+  });
+});
+
+test("with quotes off, a volunteered quote is ignored", async () => {
+  await withProject(project(), async (directory) => {
+    const check = judgeOf(directory, config());
+    const route = replies([said({ answer: "yes", quote: "bogus", reason: "fine" })]);
+    const result = await askJudge(check, [{ output: "x", key: null, context: "c" }], route.maker);
+    assert.equal(result.kind === "answered" && result.verdicts[0]?.note, "fine");
+  });
+});
+
+test("a judge is not needed for slots whose context cannot be read; grade stores them unknown", async () => {
+  const files = project();
+  files["cases.jsonl"] = (files["cases.jsonl"] as string).replaceAll("ctx/c", "gone/c");
+  await withProject(files, async (directory) => {
+    await runCli(["run", "--go"], { cwd: directory });
+    const graded = JSON.parse(
+      (await runCli(["grade", "--json"], { cwd: directory, routes: scripted().maker })).stdout,
+    );
+    assert.equal(graded.unknown, 16, JSON.stringify(graded));
+  });
+});
+
+test("a regrade against changed material is a new look even when the scores are equal", async () => {
+  await withProject(project(), async (directory) => {
+    const judge = scripted();
+    await runCli(["run", "--go"], { cwd: directory });
+    await runCli(["calibrate"], { cwd: directory, routes: judge.maker });
+    await runCli(["grade"], { cwd: directory, routes: judge.maker });
+    const finals = async () =>
+      JSON.parse((await runCli(["report", "--json"], { cwd: directory })).stdout).claims.list[0]
+        .decision.finals;
+    assert.equal(await finals(), 1);
+    for (let index = 0; index < 8; index += 1) {
+      writeFileSync(
+        join(directory, `ctx/c${index}.txt`),
+        `WANT: sky is blue\nCASE: c${index} again`,
+      );
+    }
+    await runCli(["grade"], { cwd: directory, routes: judge.maker });
+    assert.equal(await finals(), 2);
+    assert.equal(await finals(), 2, "a report with nothing new reuses its look");
+  });
+});
+
+test("status points imported slots without a verdict at an import from their source", async () => {
+  const toml = [
+    'run = ["node", "never.mjs"]',
+    'cases = "cases.jsonl"',
+    'stages = ["answer"]',
+    "[variants.left]",
+    "x = 1",
+    "[checks.first]",
+    'stage = "answer"',
+    'type = "command"',
+    'command = ["node", "never.mjs"]',
+  ].join("\n");
+  const files = {
+    "molabel.toml": toml,
+    "cases.jsonl": JSON.stringify({ id: "c0", input: "x" }),
+    "rows.jsonl": JSON.stringify({
+      source: "lab-run-7",
+      case: "c0",
+      variant: "left",
+      repeat: 1,
+      stage: "answer",
+      check: "first",
+      value: "yes",
+    }),
+  };
+  await withProject(files, async (directory) => {
+    assert.equal((await runCli(["import", "rows.jsonl"], { cwd: directory })).exitCode, EXIT_OK);
+    writeFileSync(
+      join(directory, "molabel.toml"),
+      `${toml}\n[checks.second]\nstage = "answer"\ntype = "command"\ncommand = ["node", "never.mjs"]`,
+    );
+    const status = (await runCli(["status"], { cwd: directory })).stdout;
+    assert.match(status, /imported from lab-run-7/);
+    assert.match(status, /Next: molabel import/);
+    assert.doesNotMatch(status, /Next: molabel grade/);
   });
 });

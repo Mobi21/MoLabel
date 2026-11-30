@@ -180,7 +180,8 @@ export function readJudgeReply(
     const [{ answer, reason, quote }] = found as [
       { answer: unknown; reason: unknown; quote: unknown },
     ];
-    const quoted = typeof quote === "string" ? quote.slice(0, MAX_REASON) : null;
+    // The whole quote is kept: it is checked against the output as given.
+    const quoted = typeof quote === "string" ? quote : null;
     const said = typeof answer === "string" ? answer.trim().toLowerCase() : null;
     const why = typeof reason === "string" ? reason.slice(0, MAX_REASON) : null;
     if (said !== "yes" && said !== "no") {

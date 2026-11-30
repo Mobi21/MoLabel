@@ -174,6 +174,8 @@ export interface Report {
     readonly ungraded: number;
     /** Parts still to grade, inside the ungraded slots of checks on parts. Only when some are. */
     readonly ungradedParts?: number;
+    /** Slots of imported trials with no verdict, by source. Only when there are some. */
+    readonly toImport?: readonly { readonly source: string; readonly slots: number }[];
     /** Slots of person checks that no person has answered. Zero when people = "none". */
     readonly forPerson: number;
   };
@@ -314,6 +316,8 @@ interface Found {
   readonly parts?: ReadonlyMap<string, VerdictValue>;
   /** For a check on parts not fully graded: how many of its parts have no verdict yet. */
   readonly missing?: number;
+  /** The keys of the stored verdicts read, so a look can tell a regrade from a repeat. */
+  readonly keys?: readonly Hash[];
 }
 
 /** Stands for a slot on parts whose every part has a verdict; the parts carry the values. */
@@ -416,6 +420,7 @@ export function makeReport(
     if (check.parts !== null) {
       // A check on parts: the slot is graded once every part has a verdict.
       const parts = new Map<string, VerdictValue>();
+      const keys: Hash[] = [];
       let missing = 0;
       for (const wanted of wantedVerdicts(check, trial, testCase)) {
         const verdict = verdicts.get(wanted.key);
@@ -423,11 +428,12 @@ export function makeReport(
           missing += 1;
         } else {
           parts.set(wanted.part?.id ?? "", verdict.record.value);
+          keys.push(wanted.key);
         }
       }
       return missing > 0
         ? { trial, case: testCase, value: null, parts, missing }
-        : { trial, case: testCase, value: PARTS_GRADED, parts };
+        : { trial, case: testCase, value: PARTS_GRADED, parts, keys };
     }
     const wanted = wantedVerdict(check, trial, testCase);
     if (isPerson(check)) {
@@ -435,9 +441,24 @@ export function makeReport(
       return { trial, case: testCase, value: answer?.value ?? null };
     }
     const verdict = verdicts.get(wanted.key);
-    return { trial, case: testCase, value: verdict?.record.value ?? null };
+    return verdict === undefined
+      ? { trial, case: testCase, value: null }
+      : { trial, case: testCase, value: verdict.record.value, keys: [wanted.key] };
   }
   let ungradedParts = 0;
+  /**
+   * Slots of imported trials with no verdict, by source: grade never grades an imported trial,
+   * so only an import from that source can give them. Counted apart from `ungraded`.
+   */
+  const toImportBySource = new Map<string, number>();
+  const toImport = (trial: Stored<"trial"> | null): boolean => {
+    const source = trial?.record.source;
+    if (source === undefined) {
+      return false;
+    }
+    toImportBySource.set(source, (toImportBySource.get(source) ?? 0) + 1);
+    return true;
+  };
   /** Each check's slots still to grade, so a claim waits only for its own check. */
   const ungradedOf = new Map<string, number>();
   const byName = new Map(config.variants.map((variant) => [variant.name, variant]));
@@ -565,9 +586,11 @@ export function makeReport(
             }
           }
           if (found?.missing !== undefined && counted) {
-            ungraded += 1;
             ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
-            ungradedParts += found.missing;
+            if (!toImport(found.trial)) {
+              ungraded += 1;
+              ungradedParts += found.missing;
+            }
           }
           continue;
         }
@@ -578,8 +601,10 @@ export function makeReport(
               forPerson.set(check.name, (forPerson.get(check.name) ?? 0) + 1);
             }
           } else if (counted) {
-            ungraded += 1;
             ungradedOf.set(check.name, (ungradedOf.get(check.name) ?? 0) + 1);
+            if (!toImport(found.trial)) {
+              ungraded += 1;
+            }
           }
         } else if (found !== null) {
           values.push(found.value);
@@ -673,6 +698,11 @@ export function makeReport(
   const unfinished = {
     trials: plan.trials.toRun + plan.trials.toRetry,
     ungraded,
+    ...(toImportBySource.size === 0
+      ? {}
+      : {
+          toImport: [...toImportBySource].map(([source, slots]) => ({ source, slots })),
+        }),
     forPerson: [...forPerson.values()].reduce((sum, count) => sum + count, 0),
     ...(ungradedParts === 0 ? {} : { ungradedParts }),
   };
@@ -710,6 +740,8 @@ export function makeReport(
     let leftOut = 0;
     let partsCompared = 0;
     const slots: PairedSlot[] = [];
+    /** The verdicts each paired slot was read from, left then right. */
+    const readKeys: (readonly Hash[])[] = [];
     const evaluations = { left: new Set<Hash>(), right: new Set<Hash>() };
     for (const slot of saved.record.slots) {
       if (slot.check !== check.key) {
@@ -742,6 +774,7 @@ export function makeReport(
       if (a?.value == null || b?.value == null) {
         continue;
       }
+      readKeys.push([...(a.keys ?? []), ...(b.keys ?? [])]);
       if (a.trial !== null) {
         evaluations.left.add(a.trial.record.evaluation);
       }
@@ -778,9 +811,11 @@ export function makeReport(
     // it was made under.
     const comparison = (record: DecisionRecord): boolean =>
       record.check === check.key && record.left === left.key && record.right === right.key;
-    // A look is reused only when it was decided from exactly what this report read: a rerun
-    // trial, an edited part or a corrected answer changes `read` and so makes a new look.
-    const read = hashJson({ expected, slots } as unknown as Json);
+    // A look is reused only when it was decided from exactly what this report read: the slot
+    // values and which verdicts gave them. A rerun trial, an edited part, a regrade against
+    // changed material or a corrected answer changes `read` and so makes a new look, even
+    // when the values come out the same; a report that reads nothing new reuses its look.
+    const read = hashJson({ expected, slots, keys: readKeys } as unknown as Json);
     const thisLook = (record: DecisionRecord): boolean =>
       record.plan === saved.key &&
       record.grader === check.graderKey &&

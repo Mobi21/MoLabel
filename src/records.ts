@@ -332,6 +332,11 @@ export interface UsageRecord {
   readonly outputTokens: number | null;
   readonly costUsd: number | null;
   readonly seconds: number;
+  /**
+   * Which call of its process this was, so two calls with the same prompt ending in the same
+   * millisecond are two records. Part of the key when set.
+   */
+  readonly call?: number;
 }
 
 /**
@@ -506,7 +511,9 @@ function identityOf(record: AnyRecord): Json {
     case "calibration":
       return { grader: record.grader, known: record.known, rule: record.rule };
     case "usage":
-      return { grader: record.grader, prompt: record.prompt, at: record.at };
+      return record.call === undefined
+        ? { grader: record.grader, prompt: record.prompt, at: record.at }
+        : { grader: record.grader, prompt: record.prompt, at: record.at, call: record.call };
     case "review":
       return { reviewer: record.reviewer, seed: record.seed, checks: record.checks, at: record.at };
   }

@@ -107,7 +107,7 @@ export function contextFor(check: Check, testCase: Case): ContextText | { error:
     return null;
   }
   return (
-    testCase.context?.get(check.stage) ?? {
+    testCase.context?.get(check.stage)?.read() ?? {
       error: `case ${testCase.record.id} names no context for stage ${check.stage}`,
     }
   );
@@ -893,7 +893,15 @@ export async function grade(
       }
       spent.push(...result.usage);
       if (result.kind === "limit") {
-        store.commit({ records: result.usage });
+        // Items answered before the limit are stored; the rest wait for the next grade.
+        const answered = batch.items.flatMap((entry, index): VerdictRecord[] => {
+          const found = result.verdicts?.[index];
+          return found == null
+            ? []
+            : [{ ...entry.wanted.verdict, value: found.value, note: found.note }];
+        });
+        store.commit({ records: [...answered, ...result.usage] });
+        tally(answered);
         limit ??= { check: batch.check.name, message: result.message };
         return;
       }

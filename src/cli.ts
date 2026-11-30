@@ -295,7 +295,7 @@ function discardIfChanged(
   store: Store,
   project: string,
   repo: Repo,
-  config: Pick<Config, "inputs" | "casesPath">,
+  config: Pick<Config, "inputs" | "casesPath" | "cases" | "checks">,
   before: Hash,
   trials: readonly TrialRecord[],
 ): string | null {
