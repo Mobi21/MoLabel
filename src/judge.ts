@@ -3,8 +3,10 @@ import { appliesToAny, type Check, type Config, type JudgeTest } from "./config.
 import { type JudgeItem, judgePrompt, readJudgeReply } from "./judge-prompt.ts";
 import {
   type CalibrationRecord,
+  canonicalJson,
   type Hash,
   hashText,
+  type Json,
   keyOf,
   RECORD_VERSION,
   type TrialRecord,
@@ -144,14 +146,24 @@ export function readKnown(file: string): { items: KnownItem[]; hash: Hash } {
     } catch {
       throw new Error(`${file} line ${index + 1} is not JSON`);
     }
-    const { output, answer, key } = (item ?? {}) as Record<string, unknown>;
+    const { output, answer, key, part } = (item ?? {}) as Record<string, unknown>;
     if (typeof output !== "string" || (answer !== "yes" && answer !== "no")) {
       throw new Error(`${file} line ${index + 1} needs "output" text and "answer" "yes" or "no"`);
     }
     if (key !== undefined && typeof key !== "string") {
       throw new Error(`${file} line ${index + 1}: "key" must be text`);
     }
-    items.push({ output, answer, key: typeof key === "string" ? key : null });
+    if (part !== undefined && (typeof part !== "object" || part === null || Array.isArray(part))) {
+      throw new Error(
+        `${file} line ${index + 1}: "part" must be an object, the part the judge is asked about`,
+      );
+    }
+    items.push({
+      output,
+      answer,
+      key: typeof key === "string" ? key : null,
+      ...(part === undefined ? {} : { part: canonicalJson(part as Json) }),
+    });
   });
   return { items, hash: hashText(text) };
 }

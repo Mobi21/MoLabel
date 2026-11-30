@@ -6,7 +6,7 @@ import {
   OWN_MEASUREMENT,
   type Variant,
 } from "./config.ts";
-import { wantedVerdict } from "./grade.ts";
+import { wantedVerdict, wantedVerdicts } from "./grade.ts";
 import { isJudge, judgeNeeded, judgeStatus, statusText } from "./judge.ts";
 import {
   isPerson,
@@ -35,7 +35,9 @@ import {
   gatherEvidence,
   MAX_MISSING_PERCENT,
   MIN_EFFECTIVE_GROUPS,
+  type PairedParts,
   type PairedSlot,
+  pairParts,
   type SideCounts,
   sumOf,
   WEAK_EFFECTIVE_GROUPS,
@@ -147,6 +149,8 @@ export type ClaimDecision =
       readonly recorded: boolean;
       /** Slots left out because the check does not apply on one side or both. Only when some are. */
       readonly leftOut?: number;
+      /** For a check on parts: the parts paired across the compared slots. */
+      readonly parts?: number;
     } & Decision);
 
 export interface Report {
@@ -158,6 +162,8 @@ export interface Report {
   readonly unfinished: {
     readonly trials: number;
     readonly ungraded: number;
+    /** Parts still to grade, inside the ungraded slots of checks on parts. Only when some are. */
+    readonly ungradedParts?: number;
     /** Slots of person checks that no person has answered. Zero when people = "none". */
     readonly forPerson: number;
   };
@@ -202,6 +208,8 @@ export interface Report {
     } | null;
     /** For a person check, how it is answered, or that it is skipped. Null otherwise. */
     readonly person: string | null;
+    /** For a check on parts: its list name; its rows then count parts, not slots. */
+    readonly parts?: string;
     readonly variants: readonly ({ readonly variant: string } & Rates)[];
   }[];
   /** For each pick check: how often each shown position was picked, and slots decided as the same. */
@@ -276,6 +284,34 @@ function sideCounts(
   }
 }
 
+/** A slot's finished trial on a variant, and its verdict, or each of its parts' verdicts. */
+interface Found {
+  readonly trial: Stored<"trial"> | null;
+  readonly case: Case;
+  readonly value: VerdictValue | null;
+  /** For a check on parts: each graded part's verdict, by id. */
+  readonly parts?: ReadonlyMap<string, VerdictValue>;
+  /** For a check on parts not fully graded: how many of its parts have no verdict yet. */
+  readonly missing?: number;
+}
+
+/** Stands for a slot on parts whose every part has a verdict; the parts carry the values. */
+const PARTS_GRADED: VerdictValue = { type: "same" };
+
+/** The parts a comparison can use: each part's counts, leaving out those that do not apply. */
+function partCounts(
+  parts: ReadonlyMap<string, VerdictValue>,
+  check: Check,
+): Map<string, SideCounts> {
+  const counts = new Map<string, SideCounts>();
+  for (const [id, value] of parts) {
+    if (value.type !== "na") {
+      counts.set(id, sideCounts(value, scaleOf(check)));
+    }
+  }
+  return counts;
+}
+
 /**
  * Null when both variants' trials ran under one evaluation hash. Otherwise what differs,
  * named from the saved plans' evaluation settings where they are known. A variant declares
@@ -337,11 +373,7 @@ export function makeReport(
   const cases = new Map(plan.cases.map((entry) => [entry.key, entry]));
 
   /** A slot's finished trial on a variant, and its verdict when it has been graded. */
-  function lookup(
-    variant: Variant,
-    slot: PlanSlot,
-    check: Check,
-  ): { trial: Stored<"trial"> | null; case: Case; value: VerdictValue | null } | null {
+  function lookup(variant: Variant, slot: PlanSlot, check: Check): Found | null {
     const testCase = cases.get(slot.case);
     if (testCase === undefined) {
       return null;
@@ -358,6 +390,22 @@ export function makeReport(
     if (isPerson(check) && check.test.answer === "pick") {
       return pickLookup(check, variant, slot, trial, testCase);
     }
+    if (check.parts !== null) {
+      // A check on parts: the slot is graded once every part has a verdict.
+      const parts = new Map<string, VerdictValue>();
+      let missing = 0;
+      for (const wanted of wantedVerdicts(check, trial, testCase)) {
+        const verdict = verdicts.get(wanted.key);
+        if (verdict === undefined) {
+          missing += 1;
+        } else {
+          parts.set(wanted.part?.id ?? "", verdict.record.value);
+        }
+      }
+      return missing > 0
+        ? { trial, case: testCase, value: null, parts, missing }
+        : { trial, case: testCase, value: PARTS_GRADED, parts };
+    }
     const wanted = wantedVerdict(check, trial, testCase);
     if (isPerson(check)) {
       const answer = answersOf(check).get(itemKey(wanted.verdict));
@@ -366,6 +414,7 @@ export function makeReport(
     const verdict = verdicts.get(wanted.key);
     return { trial, case: testCase, value: verdict?.record.value ?? null };
   }
+  let ungradedParts = 0;
   const byName = new Map(config.variants.map((variant) => [variant.name, variant]));
   /** Slots of each pick check where every shown variant wrote the same output. */
   const identicalSlots = new Map<string, Set<string>>();
@@ -457,6 +506,7 @@ export function makeReport(
     name: check.name,
     stage: check.stage,
     judge: judgeOf.get(check.name) ?? null,
+    ...(check.parts === null ? {} : { parts: check.parts }),
     person: isPerson(check)
       ? skipped(check)
         ? 'skipped, because people = "none"'
@@ -471,8 +521,20 @@ export function makeReport(
         if (slot.check !== check.key || !cases.has(slot.case)) {
           continue;
         }
-        slots += 1;
+        const testCase = cases.get(slot.case) as Case;
+        // A check on parts counts each part as one of the row's slots.
+        slots +=
+          check.parts === null ? 1 : Math.max(1, testCase.parts.get(check.parts)?.length ?? 0);
         const found = lookup(variant, slot, check);
+        if (found?.parts !== undefined) {
+          // Every graded part counts in the row; a slot still waiting for parts is ungraded.
+          values.push(...found.parts.values());
+          if (found.missing !== undefined) {
+            ungraded += 1;
+            ungradedParts += found.missing;
+          }
+          continue;
+        }
         if (found?.value === null) {
           if (isPerson(check)) {
             if (!skipped(check)) {
@@ -570,6 +632,7 @@ export function makeReport(
     trials: plan.trials.toRun + plan.trials.toRetry,
     ungraded,
     forPerson: [...forPerson.values()].reduce((sum, count) => sum + count, 0),
+    ...(ungradedParts === 0 ? {} : { ungradedParts }),
   };
 
   const settingsOf = (hash: Hash): EvaluationSettings | undefined =>
@@ -600,6 +663,7 @@ export function makeReport(
     const finished = planFinished && (forPerson.get(check.name) ?? 0) === 0;
     let expected = 0;
     let leftOut = 0;
+    let partsCompared = 0;
     const slots: PairedSlot[] = [];
     const evaluations = { left: new Set<Hash>(), right: new Set<Hash>() };
     for (const slot of saved.record.slots) {
@@ -613,6 +677,21 @@ export function makeReport(
       if (a?.value?.type === "na" || b?.value?.type === "na") {
         leftOut += 1;
         continue;
+      }
+      // A slot on parts pairs its parts by id. When none pair, it is left out the same way.
+      let paired: PairedParts | null = null;
+      if (
+        a?.parts !== undefined &&
+        b?.parts !== undefined &&
+        a.missing === undefined &&
+        b.missing === undefined
+      ) {
+        paired = pairParts(partCounts(a.parts, check), partCounts(b.parts, check));
+        if (paired === null) {
+          leftOut += 1;
+          continue;
+        }
+        partsCompared += paired.parts;
       }
       expected += 1;
       if (a?.value == null || b?.value == null) {
@@ -631,8 +710,8 @@ export function makeReport(
         n: slot.n,
         stage: slot.stage,
         check: check.key,
-        left: sideCounts(a.value, scaleOf(check)),
-        right: sideCounts(b.value, scaleOf(check)),
+        left: paired?.left ?? sideCounts(a.value, scaleOf(check)),
+        right: paired?.right ?? sideCounts(b.value, scaleOf(check)),
       });
     }
     // Only a finished claim can say the check applies nowhere: while trials or grading remain,
@@ -687,6 +766,7 @@ export function makeReport(
       recorded: look !== undefined,
       ...decision,
       ...(leftOut === 0 ? {} : { leftOut }),
+      ...(check.parts === null ? {} : { parts: partsCompared }),
     };
   };
 
@@ -880,6 +960,9 @@ function claimDetail(claim: ClaimEntry): string | null {
       `${decision.sizes.groups} groups (${decision.effectiveGroups.toFixed(1)} effective)`,
     );
   }
+  if (decision.parts !== undefined) {
+    parts.push(`${decision.parts} parts compared`);
+  }
   if (decision.leftOut !== undefined) {
     parts.push(
       `${decision.leftOut} slots left out because the check does not apply on one side or both`,
@@ -940,8 +1023,14 @@ export function reportText(
     }
   }
   let ungraded = 0;
+  let ungradedParts = 0;
   for (const check of report.checks) {
-    lines.push("", `Check ${check.name}, on stage ${check.stage}`);
+    lines.push(
+      "",
+      check.parts === undefined
+        ? `Check ${check.name}, on stage ${check.stage}`
+        : `Check ${check.name}, on stage ${check.stage}, by part of ${check.parts}: every count in its rows is of parts, not slots`,
+    );
     if (check.judge !== null) {
       lines.push(`  By a judge: ${check.judge.status}.`);
     }
@@ -972,7 +1061,12 @@ export function reportText(
           )}, which its row leaves out; a claim leaves a slot out when it does not apply on one side or both. A score counts as that share of a pass.`,
       );
     }
-    ungraded += check.variants.reduce((sum, row) => sum + row.slots - row.graded, 0);
+    const notGraded = check.variants.reduce((sum, row) => sum + row.slots - row.graded, 0);
+    if (check.parts === undefined) {
+      ungraded += notGraded;
+    } else {
+      ungradedParts += notGraded;
+    }
   }
   for (const pick of report.picks) {
     lines.push(
@@ -1010,10 +1104,10 @@ export function reportText(
       ]),
     );
   }
-  if (ungraded > 0) {
+  if (ungraded > 0 || ungradedParts > 0) {
     lines.push(
       "",
-      `${ungraded} slots have no verdict. molabel run --go runs missing trials, and molabel grade grades them.`,
+      `${ungraded} slots have no verdict${ungradedParts === 0 ? "" : `, and ${ungradedParts} parts`}. molabel run --go runs missing trials, and molabel grade grades them.`,
     );
   }
   return `${lines.join("\n")}\n`;

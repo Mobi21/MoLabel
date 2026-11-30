@@ -230,7 +230,10 @@ export function projectStatus(input: StatusInput): Status {
   } else if (ungraded > 0) {
     blockers.push({
       kind: "to-grade",
-      message: `${ungraded} slots have trials but no verdict.`,
+      message:
+        report.unfinished.ungradedParts === undefined
+          ? `${ungraded} slots have trials but no verdict.`
+          : `${ungraded} slots have trials but no verdict, with ${report.unfinished.ungradedParts} parts to grade.`,
       next: [MOLABEL, "grade"],
     });
   }

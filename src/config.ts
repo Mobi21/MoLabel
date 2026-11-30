@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
-import { JUDGE_CODE_VERSION, PROMPT_TEMPLATE } from "./judge-prompt.ts";
+import { JUDGE_CODE_VERSION, PART_NOTE, PROMPT_TEMPLATE } from "./judge-prompt.ts";
 import {
   type CaseRecord,
   type CheckRecord,
@@ -94,7 +94,16 @@ const TOP_LEVEL_KEYS = new Set([
   "people",
   "mask",
 ]);
-const CHECK_KEYS = new Set(["stage", "type", "key", "value", "fields", "command", "timeout"]);
+const CHECK_KEYS = new Set([
+  "stage",
+  "type",
+  "key",
+  "value",
+  "fields",
+  "command",
+  "timeout",
+  "parts",
+]);
 const JUDGE_KEYS = new Set([
   "by",
   "stage",
@@ -106,6 +115,7 @@ const JUDGE_KEYS = new Set([
   "known_pass",
   "known_min",
   "agrees_with",
+  "parts",
 ]);
 const PERSON_KEYS = new Set(["by", "stage", "key", "question", "answer", "min", "max", "variants"]);
 const DEFAULT_PASS: PassRule = { share: 0.9, minPerAnswer: 5 };
@@ -118,7 +128,16 @@ const CHECK_SETTINGS: Record<CodeTest["type"], readonly string[]> = {
   command: ["command", "timeout"],
 };
 const CLAIM_KEYS = new Set(["text", "measure", "left", "right", "improve_by", "regress_by"]);
-const CASE_FIELDS = new Set(["id", "input", "key", "family", "group", "heldOut", "stages"]);
+const CASE_FIELDS = new Set([
+  "id",
+  "input",
+  "key",
+  "family",
+  "group",
+  "heldOut",
+  "stages",
+  "parts",
+]);
 
 export interface Variant {
   readonly name: string;
@@ -135,6 +154,18 @@ export interface Case {
   readonly expected: string | null;
   /** The stages this case has, in declared order: every declared stage unless it names some. */
   readonly stages: readonly string[];
+  /**
+   * The case's lists of parts, by name, for checks that grade one part at a time. Like the
+   * key they are grading-side: never given to the run command and not part of the case's key,
+   * so editing them reruns no trial. Each part verdict depends on its part's data instead.
+   */
+  readonly parts: ReadonlyMap<string, readonly Part[]>;
+}
+
+/** One part of a case: its id, unique in its list, and the whole object as its data. */
+export interface Part {
+  readonly id: string;
+  readonly data: Json;
 }
 
 /**
@@ -211,6 +242,8 @@ export interface Check {
   readonly key: Hash;
   readonly grader: GraderRecord;
   readonly graderKey: Hash;
+  /** The case parts list this check grades one part at a time, or null for whole outputs. */
+  readonly parts: string | null;
 }
 
 export interface Claim {
@@ -369,6 +402,38 @@ export function parseCases(
       }
       own = names;
     }
+    const parts = new Map<string, Part[]>();
+    if (fields.parts !== undefined) {
+      const lists = fields.parts;
+      if (typeof lists !== "object" || lists === null || Array.isArray(lists)) {
+        fail("parts must be an object from a list name to a list of parts");
+      }
+      for (const [list, entries] of Object.entries(lists as Record<string, unknown>)) {
+        if (!Array.isArray(entries)) {
+          fail(`parts.${list} must be a list of parts`);
+        }
+        const seen = new Set<string>();
+        const read: Part[] = [];
+        for (const entry of entries as unknown[]) {
+          const id = (entry as { id?: unknown } | null)?.id;
+          if (
+            typeof entry !== "object" ||
+            entry === null ||
+            Array.isArray(entry) ||
+            typeof id !== "string" ||
+            id === ""
+          ) {
+            fail(`each part in parts.${list} must be an object with a non-empty string id`);
+          }
+          if (seen.has(id as string)) {
+            fail(`parts.${list} has the id ${id} twice`);
+          }
+          seen.add(id as string);
+          read.push({ id: id as string, data: entry as Json });
+        }
+        parts.set(list, read);
+      }
+    }
     const earlier = idLines.get(id);
     if (earlier !== undefined) {
       fail(`case ${id} is already defined on line ${earlier}`);
@@ -393,7 +458,7 @@ export function parseCases(
       key: expected === null ? null : hashText(expected),
       ...(own === null ? {} : { stages: own }),
     };
-    cases.push({ record, key: keyOf(record), input, expected, stages: own ?? declared });
+    cases.push({ record, key: keyOf(record), input, expected, stages: own ?? declared, parts });
   }
   return cases;
 }
@@ -402,14 +467,20 @@ export function parseCases(
  * Whether a check applies to a case: the case has the check's stage. It depends on the case
  * alone, never on a trial or an output, so it is the same before, during and after a run.
  */
-export function checkApplies(check: Pick<Check, "stage">, testCase: Pick<Case, "stages">): boolean {
-  return testCase.stages.includes(check.stage);
+export function checkApplies(
+  check: Pick<Check, "stage" | "parts">,
+  testCase: Pick<Case, "stages" | "parts">,
+): boolean {
+  if (!testCase.stages.includes(check.stage)) {
+    return false;
+  }
+  return check.parts === null || (testCase.parts.get(check.parts)?.length ?? 0) > 0;
 }
 
 /** Whether a check applies to at least one of `cases`. A check that applies to none needs nothing. */
 export function appliesToAny(
-  check: Pick<Check, "stage">,
-  cases: readonly Pick<Case, "stages">[],
+  check: Pick<Check, "stage" | "parts">,
+  cases: readonly Pick<Case, "stages" | "parts">[],
 ): boolean {
   return cases.some((testCase) => checkApplies(check, testCase));
 }
@@ -730,6 +801,15 @@ function parseChecks(
     const path = `checks.${name}`;
     const at = (key: string): string => (table[key] === undefined ? path : `${path}.${key}`);
     const by = table.by ?? "code";
+    if (table.parts !== undefined && (typeof table.parts !== "string" || table.parts === "")) {
+      fail(at("parts"), "parts must name a list of parts in the cases file");
+    }
+    if (by === "person" && table.parts !== undefined) {
+      fail(
+        at("parts"),
+        "parts is for command checks and judged checks, not checks answered by a person",
+      );
+    }
     if (by === "person") {
       return parsePersonCheck(name, table, stages, variantNames, fail);
     }
@@ -799,8 +879,15 @@ function parseChecks(
       }
       test = { type: checkType, key, command, timeoutS };
     }
+    const parts = typeof table.parts === "string" ? table.parts : null;
+    if (parts !== null && test.type !== "command") {
+      fail(
+        at("parts"),
+        "parts is for command checks and judged checks; an equals, contains or json check reads whole outputs",
+      );
+    }
     // Everything that could change an answer: the stage, the test and how molabel runs it.
-    const spec = { stage, ...test } as Json;
+    const spec = (parts === null ? { stage, ...test } : { stage, ...test, parts }) as Json;
     const record: CheckRecord = {
       v: RECORD_VERSION,
       kind: "check",
@@ -816,7 +903,16 @@ function parseChecks(
       by: "code",
       identity: { codeChecks: CODE_CHECKS_VERSION, check: spec },
     };
-    return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
+    return {
+      name,
+      stage,
+      test,
+      record,
+      key: keyOf(record),
+      grader,
+      graderKey: keyOf(grader),
+      parts,
+    };
   });
 }
 
@@ -910,6 +1006,13 @@ function parseJudgeCheck(
   if (agreesWith !== undefined && (typeof agreesWith !== "string" || agreesWith === "")) {
     fail(at("agrees_with"), "agrees_with must name a person check");
   }
+  const parts = typeof table.parts === "string" ? table.parts : null;
+  if (parts !== null && agreesWith !== undefined) {
+    fail(
+      at("agrees_with"),
+      "agrees_with compares whole outputs, so it cannot be set on a check with parts",
+    );
+  }
   const test: JudgeTest = {
     agreesWith: typeof agreesWith === "string" ? agreesWith : null,
     type: "judge",
@@ -942,16 +1045,30 @@ function parseJudgeCheck(
     name,
     by: "judge",
     answer: "pass_fail",
-    ask: canonicalJson({ stage, key: test.key, question } as Json),
+    ask: canonicalJson(
+      (parts === null
+        ? { stage, key: test.key, question }
+        : { stage, key: test.key, question, parts }) as Json,
+    ),
     scale: null,
   };
+  // A judge of parts is shown each part in its own block, so the text that frames it is part of
+  // its identity; a judge of whole outputs keeps exactly its identity without it.
   const grader: GraderRecord = {
     v: RECORD_VERSION,
     kind: "grader",
     by: "judge",
-    identity: { judgeCode: JUDGE_CODE_VERSION, prompt: hashText(PROMPT_TEMPLATE), judge },
+    identity:
+      parts === null
+        ? { judgeCode: JUDGE_CODE_VERSION, prompt: hashText(PROMPT_TEMPLATE), judge }
+        : {
+            judgeCode: JUDGE_CODE_VERSION,
+            prompt: hashText(PROMPT_TEMPLATE),
+            partPrompt: hashText(PART_NOTE),
+            judge: { ...(judge as Record<string, Json>), parts },
+          },
   };
-  return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
+  return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader), parts };
 }
 
 /**
@@ -1061,7 +1178,16 @@ function parsePersonCheck(
     by: "person",
     identity: { personChecks: PERSON_CHECKS_VERSION, check: spec },
   };
-  return { name, stage, test, record, key: keyOf(record), grader, graderKey: keyOf(grader) };
+  return {
+    name,
+    stage,
+    test,
+    record,
+    key: keyOf(record),
+    grader,
+    graderKey: keyOf(grader),
+    parts: null,
+  };
 }
 
 /**

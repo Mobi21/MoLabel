@@ -137,6 +137,11 @@ export interface VerdictRecord {
    * of the key.
    */
   readonly revision?: number;
+  /**
+   * For a check on parts: the id of the part this verdict answers. Part of the key only when
+   * set, so a verdict on a whole output keeps exactly its key. The part's data is in `context`.
+   */
+  readonly part?: string;
 }
 
 /** A named number for one trial that no grader produced, such as cost or time. */
@@ -430,7 +435,8 @@ function identityOf(record: AnyRecord): Json {
         context: record.context,
         grader: record.grader,
       };
-      return record.revision === undefined ? item : { ...item, revision: record.revision };
+      const revised = record.revision === undefined ? item : { ...item, revision: record.revision };
+      return record.part === undefined ? revised : { ...revised, part: record.part };
     }
     case "measurement":
       // molabel's own measurements have no stage, and their identity leaves it out.
