@@ -191,3 +191,19 @@ test("compare against a ref whose molabel.toml differs hashes its tree", async (
     assert.equal(JSON.parse(compared.stdout).identical, true);
   });
 });
+
+test("a folder in inputs keeps the cases file under it, so a clean checkout matches HEAD", async () => {
+  await withCommitted(async (_box, project) => {
+    mkdirSync(join(project, "fixtures"));
+    writeFileSync(join(project, "fixtures", "cases.jsonl"), '{"id":"c1","input":"1"}\n');
+    writeFileSync(
+      join(project, "molabel.toml"),
+      `inputs = ["fixtures"]\n${CONFIG.replace('"cases.jsonl"', '"fixtures/cases.jsonl"')}`,
+    );
+    git(project, "add", "-A");
+    git(project, "commit", "-qm", "cases in an input folder");
+    const compared = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
+    assert.equal(JSON.parse(compared.stdout).identical, true);
+  });
+});

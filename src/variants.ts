@@ -139,7 +139,8 @@ export function workingTreeHash(
 
 /**
  * The files in `grading`, paths relative to `project`, that a tree leaves out, as paths from
- * the top of the repository: those inside it that `inputs` does not list.
+ * the top of the repository: those inside it that `inputs` does not list, itself or by a
+ * folder that holds it.
  */
 function leftOut(
   project: string,
@@ -150,12 +151,15 @@ function leftOut(
   // From the top by the project folder's prefix, so two spellings of one folder never differ.
   const fromTop = (file: string) =>
     posix.normalize(repo.prefix + relative(project, resolve(project, file)).split(sep).join("/"));
-  const listed = new Set(inputs.map(fromTop));
+  const listed = inputs.map(fromTop);
+  // An input that is a folder lists every file under it.
+  const isListed = (path: string) =>
+    listed.some((input) => path === input || path.startsWith(`${input.replace(/\/$/, "")}/`));
   return grading
     .map(fromTop)
     .filter(
       (path) =>
-        !listed.has(path) &&
+        !isListed(path) &&
         path !== ".." &&
         !path.startsWith("../") &&
         !posix.isAbsolute(path) &&
