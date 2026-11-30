@@ -287,9 +287,10 @@ test("a judge on parts sees each part in its own block, and a part the reply lea
       const route = fakeRoute(settings);
       return {
         ...route,
-        ask: (prompt: string, options: import("./routes/types.ts").AskOptions) => (
-          prompts.push(prompt), route.ask(prompt, options)
-        ),
+        ask: (prompt: string, options: import("./routes/types.ts").AskOptions) => {
+          prompts.push(prompt);
+          return route.ask(prompt, options);
+        },
       };
     };
     const graded = JSON.parse(

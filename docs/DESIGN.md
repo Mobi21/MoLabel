@@ -150,6 +150,28 @@ The group-size rules and the missing share compare whole numbers, such as N^2 ag
 
 The shared near-binary rows are high because many runs draw 0 in every group, which gives a zero-width interval at 0. With sizes 20,1,1,1,1,1,1,1 there are 27^2 / 407 = 1.8 effective groups, and all 1,500 runs give "too few cases", as the test checks.
 
+## Checks on parts
+
+A case may carry `parts`: an object from a list name to a list of parts, each part an object with an `id` unique in its list and any other fields as its data, such as one expected point of an answer. A check with `parts = "<list name>"` gives one verdict per part of that list for each output, instead of one for the whole output. Command checks and judged checks take `parts`. An `equals`, `contains` or `json` check reads a whole output, a person or pick check shows one, and `agrees_with` compares whole outputs, so each of these refuses `parts` with the line.
+
+**Cases.** Parts are grading-side, like the key: the run command never sees them, and they are not part of the case record or its key, so editing a part reruns no trial. A case whose list is missing or empty does not apply to the check: the one rule, `checkApplies`, is that the case has the check's stage and, for a check on parts, a non-empty list. A list name that is not an object of lists, a part that is not an object with a non-empty string `id`, or an id used twice in one list is refused with its line.
+
+**Verdicts.** A part verdict names its part in `part`, the part's id, which is in the verdict's key only when set, so a verdict on a whole output keeps exactly its key. Its `context` is the hash of the whole-output context and the part's data together, so editing one part's data asks for that part's verdict again and nothing else, and two outputs with the same text and the same part share a verdict as whole-output verdicts do.
+
+**Command checks.** One process per output, never one per part. The command gets `MOLABEL_PARTS_FILE`, a JSON list of the parts still to grade for that output, each as its data with its `id`, beside `MOLABEL_OUTPUT_FILE` and the rest, and writes to `MOLABEL_ANSWER_FILE` a JSON object from part id to answer: `yes`, `no`, `na` or a number from 0 to 1, read exactly as a whole answer file is read (a JSON number from 0 to 1 is taken as a score too). An id it leaves out, or an answer that is none of these, is unknown for that part alone. A crash, a timeout, or an answer file that is not such an object makes every part of that output unknown.
+
+**Judged checks.** Each part is one item. The judge sees the output, the key when the check shows it, and the part in a `PART` block tagged by its hash, beside the question; the prompt adds a line saying the part is the one point to answer about. That line's hash and the list name are in the grader's identity, so a judge of parts is a different judge from the same judge of whole outputs. Batching takes the items in order, so a batch holds the parts of one output together. An item the reply leaves out is unknown, as always. A known-answer item may carry a `part` object, which the judge check shows the same way.
+
+**The decision.** A slot's value on a variant is the mean of its parts' values: yes is 1, no is 0, unknown is 0.5, a score as it is. Parts are paired by id across the two variants before the mean is taken: a part that is `na` on either side, or that only one side has, is left out of both sides. The pairing is `pairParts` in `src/stats.ts`, a pure function from each side's part counts to the two slot sides and the number of parts paired; each side's yes, no and unknown counts are means over the paired parts, so they add up to 1 as a whole-output slot's do, and the rest of the decision runs on them unchanged.
+
+- A slot whose every part is left out, or whose case has no parts in the list, is left out like an `na` slot: not expected, so neither missing nor unknown.
+- **Incomplete** counts slots, as for whole outputs: a slot with any part not graded yet, or with no finished trial, is a missing slot.
+- **Unknown** works through the same counts: an unknown part weighs as its share of the slot, so a slot with one unknown part of four moves a quarter as far as an unknown whole-output slot when the unknown rule counts unknowns against the result.
+- **Effective groups** are counted over slots and their families and groups, as before; a case with many parts is still one case.
+- **Interim**: while any part of a planned slot has no verdict, the plan is not finished, so claims are interim and `status` says how many parts are left to grade.
+
+**The report.** Under a check on parts, every count in its rows is of parts: parts graded, yes, no, unknown, and those that do not apply, on that variant's own outputs; a slot whose case has no parts in the list counts once among those. Each claim's detail line says how many parts were compared, beside its slots.
+
 ## Git variants and compare
 
 `molabel compare <ref>` answers "did my change help?" with no variant declared. It runs the cases on the working tree and on another git ref, grades both, and decides each check as the working tree against the ref, by the rule in "The decision", with `improve_by` and `regress_by` at 0. It exits 3 when the working tree is worse on a check and the result is not weak, 1 when trials failed or were discarded, and 0 otherwise. `--variant <name>` runs both sides with that variant's settings; without it both run with `{}`. `--held-out` and `--json` work as for `report`.
@@ -345,6 +367,8 @@ A worktree for `compare`, on conversation-analysis (484 files), cloned into a te
 The review server answered `GET /api/next` on a queue of 1,000 items (500 cases on 2 variants, all outputs different) in a median of 0.36 ms of 100 requests on the development machine. The queue and the current answers are held in memory, so a request walks 1,000 items and reads no file. `npm run perf:review` repeats the measurement. Later changes are held to this probe.
 
 On a queue of 1,000 pick items of two outputs each, `GET /api/next` took a median of 0.39 ms of 100 requests on the development machine, against 0.36 ms for 1,000 single items in the same session of measurements. The difference is the hash that seeds each pick's order. `npm run perf:pick` repeats the measurement. Later changes are held to this probe.
+
+Checks on parts, with `npm run perf:parts`: 1,000 cases of 24 parts each on 2 variants whose outputs differ, so 2,000 outputs and 48,000 part verdicts. `molabel grade` on a command check, one process per output, took a median of 14.49 s of 10 runs on the development machine; on the fake judge route with 24 parts per call, so 2,000 calls, 23.09 s; and `molabel report` over the 48,000 part verdicts 894 ms, with `molabel --version` at 88 ms. Grade stores each output's part verdicts, and each judge batch's, as one group. Later changes are held to this probe.
 
 ### A look belongs to one grader and one trial evaluation
 

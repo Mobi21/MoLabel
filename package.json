@@ -43,7 +43,9 @@
     "perf:pick": "node scripts/perf-pick.mjs",
     "live:judge": "node scripts/judge-live.mjs",
     "check:score": "node scripts/score-test.mjs",
-    "check:stages": "node scripts/stages-test.mjs"
+    "check:stages": "node scripts/stages-test.mjs",
+    "perf:parts": "node scripts/perf-parts.mjs",
+    "check:parts": "node scripts/parts-test.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
