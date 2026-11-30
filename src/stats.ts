@@ -572,3 +572,36 @@ export function wilson(successes: number, trials: number, z = Z_95): Bounds | nu
     high: successes === trials ? 1 : Math.min(1, centre + half),
   };
 }
+
+/** One slot's two sides from its parts, and how many parts were paired. */
+export interface PairedParts {
+  readonly left: SideCounts;
+  readonly right: SideCounts;
+  readonly parts: number;
+}
+
+/**
+ * Pairs a slot's parts by id across the two variants and averages each side over the pairs. A
+ * part on one side only, or one the check does not apply to on either side (left out of the
+ * maps by the caller), is left out of both. Each side is the mean of its parts' counts, so it
+ * sums to 1 like a whole-output slot and an unknown part weighs as its share of the slot. Null
+ * when no part pairs, so the slot is left out as "does not apply".
+ */
+export function pairParts(
+  left: ReadonlyMap<string, SideCounts>,
+  right: ReadonlyMap<string, SideCounts>,
+): PairedParts | null {
+  const ids = [...left.keys()].filter((id) => right.has(id));
+  if (ids.length === 0) {
+    return null;
+  }
+  const mean = (side: ReadonlyMap<string, SideCounts>): SideCounts => {
+    const counts = ids.map((id) => side.get(id) as SideCounts);
+    return {
+      yes: sumOf(counts.map((entry) => entry.yes)) / ids.length,
+      no: sumOf(counts.map((entry) => entry.no)) / ids.length,
+      unknown: sumOf(counts.map((entry) => entry.unknown)) / ids.length,
+    };
+  };
+  return { left: mean(left), right: mean(right), parts: ids.length };
+}

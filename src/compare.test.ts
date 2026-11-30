@@ -65,8 +65,9 @@ test("compare --json on identical trees prints JSON naming both trees and no tri
     const result = await runCli(["compare", "HEAD", "--json"], { cwd: project });
     assert.equal(result.exitCode, EXIT_OK, result.stderr);
     const facts = JSON.parse(result.stdout);
-    const head = git(project, "rev-parse", "HEAD^{tree}").trim();
-    assert.deepEqual(facts.trees, { working: head, ref: head });
+    // Both trees leave out molabel.toml and the cases file, so they are equal to each other,
+    // not to HEAD's whole tree.
+    assert.equal(facts.trees.working, facts.trees.ref);
     assert.equal(facts.identical, true);
     assert.deepEqual(facts.ran, { working: 0, ref: 0 });
     const text = await runCli(["compare", "HEAD"], { cwd: project });
@@ -143,5 +144,66 @@ test("clean removes the worktree compare made and names a folder it did not make
       /Left alone:\n {2}.+not molabel's: molabel has no record of making it/,
     );
     assert.deepEqual(readdirSync(unknown), ["sentinel"]);
+  });
+});
+
+test("a grading edit reruns no trial, unless inputs lists the file; a source edit reruns", async () => {
+  await withCommitted(async (_box, project) => {
+    const status = async () => (await runCli(["run"], { cwd: project })).stdout;
+    await runCli(["run", "--go"], { cwd: project });
+    assert.match(await status(), /1 done, 0 to run/);
+    writeFileSync(join(project, "molabel.toml"), `${CONFIG}\n# a grading edit\n`);
+    assert.match(await status(), /1 done, 0 to run/);
+    // A run command that reads molabel.toml lists it in inputs, and then an edit to it counts.
+    writeFileSync(join(project, "molabel.toml"), `inputs = ["molabel.toml"]\n${CONFIG}`);
+    await runCli(["run", "--go"], { cwd: project });
+    assert.match(await status(), /1 done, 0 to run/);
+    writeFileSync(join(project, "molabel.toml"), `inputs = ["molabel.toml"]\n${CONFIG}\n# edit\n`);
+    assert.match(await status(), /0 done, 1 to run/);
+    writeFileSync(join(project, "agent.mjs"), `${AGENT}// edited\n`);
+    assert.match(await status(), /0 done, 1 to run/);
+  });
+});
+
+test("a cases file outside the repository does not stop run or compare", async () => {
+  await withCommitted(async (box, project) => {
+    writeFileSync(join(box, "cases.jsonl"), '{"id":"c1","input":"1"}\n');
+    writeFileSync(
+      join(project, "molabel.toml"),
+      CONFIG.replace('"cases.jsonl"', '"../cases.jsonl"'),
+    );
+    git(project, "commit", "-qam", "cases outside");
+    const ran = await runCli(["run", "--go"], { cwd: project });
+    assert.equal(ran.exitCode, EXIT_OK, ran.stderr);
+    const compared = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
+    assert.equal(JSON.parse(compared.stdout).identical, true);
+  });
+});
+
+test("compare against a ref whose molabel.toml differs hashes its tree", async () => {
+  await withCommitted(async (_box, project) => {
+    writeFileSync(join(project, "molabel.toml"), `${CONFIG}\n# a grading edit\n`);
+    git(project, "commit", "-qam", "two");
+    const compared = await runCli(["compare", "HEAD~1", "--json"], { cwd: project });
+    assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
+    // Only molabel.toml differs, and both trees leave it out.
+    assert.equal(JSON.parse(compared.stdout).identical, true);
+  });
+});
+
+test("a folder in inputs keeps the cases file under it, so a clean checkout matches HEAD", async () => {
+  await withCommitted(async (_box, project) => {
+    mkdirSync(join(project, "fixtures"));
+    writeFileSync(join(project, "fixtures", "cases.jsonl"), '{"id":"c1","input":"1"}\n');
+    writeFileSync(
+      join(project, "molabel.toml"),
+      `inputs = ["fixtures"]\n${CONFIG.replace('"cases.jsonl"', '"fixtures/cases.jsonl"')}`,
+    );
+    git(project, "add", "-A");
+    git(project, "commit", "-qm", "cases in an input folder");
+    const compared = await runCli(["compare", "HEAD", "--json"], { cwd: project });
+    assert.equal(compared.exitCode, EXIT_OK, compared.stderr);
+    assert.equal(JSON.parse(compared.stdout).identical, true);
   });
 });

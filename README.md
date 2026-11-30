@@ -117,7 +117,9 @@ MoLabel only touches worktrees it made. It records them in `.molabel/worktrees.j
 
 Repositories with initialized submodules are not supported yet: MoLabel cannot see edits inside a submodule, so `compare` refuses, and `run` says that edits do not make stored trials stale.
 
-MoLabel identifies your code by its git tree: tracked files as edited, untracked files that are not ignored, and anything listed in `inputs`. So in a git repository an edit to your files also makes `molabel run` stop reusing old trials, and if your files change while trials run, those trials are thrown out and run again. A file changed and changed back during a run is not noticed.
+MoLabel identifies your code by its git tree: tracked files as edited, untracked files that are not ignored, and anything listed in `inputs`, leaving out `molabel.toml` and the cases file, whose effect on a trial MoLabel already records. If your run command reads either file, list it in `inputs`. Editing a check, a claim, a part or a route reruns nothing; editing a case's input, key or stages runs that case again. So in a git repository an edit to your files also makes `molabel run` stop reusing old trials, and if your files change while trials run, those trials are thrown out and run again. A file changed and changed back during a run is not noticed.
+
+A case may also carry `parts`, named lists of the things to grade one at a time, such as the expected points of an answer: `"parts": {"points": [{"id": "p1", "text": "names the deadline"}, ...]}`. Parts are for grading only: the run command never sees them, and editing one reruns no trial and regrades only that part.
 
 A check is a table in `molabel.toml`:
 
@@ -129,6 +131,8 @@ key = true        # compare with the case's key, or give a fixed value = "..."
 ```
 
 A check that cannot run, because its command crashed or timed out or the stage is missing, gives "unknown", never "no". The report shows the pass rate with unknowns left out, and the rate if every unknown were a fail and if every unknown were a pass. A `command` check answers by writing to the file named by `MOLABEL_ANSWER_FILE` and exiting 0. It writes `yes` or `no`; or a number from 0 to 1, a score that counts as that share of a pass, such as `0.75` for three of four expected points; or `na` when the check does not apply to this output. Any other ending is "unknown": a nonzero exit, a crash, a timeout, no answer written, or an answer that is none of these, such as a number above 1. So a check script that throws is never read as "no". Editing a check command's script does not regrade, because MoLabel sees only the command line; rename the check to regrade it.
+
+A `command` or judged check with `parts = "points"` gives one verdict per part. A command runs once per output: it gets the parts in the file `MOLABEL_PARTS_FILE` names, as a JSON list, and writes to `MOLABEL_ANSWER_FILE` a JSON object from part id to answer, `{"p1": "yes", "p2": 0.5}`; an id it leaves out is unknown, and a crash makes every part unknown. A judge sees each part in its own block beside the output. A claim on such a check pairs the parts of each slot by id across the two variants, leaves out a part that does not apply on either side, and takes the mean; the report counts parts under the check and says how many parts each claim compared. A case with no parts in the list does not apply.
 
 A slot whose check answered `na` on either variant is left out of that claim's comparison: it is neither missing nor unknown, so it counts toward neither the 10% rule nor the unknown rule. The report says per check how many slots were left out, and its pass rates leave them out. If the check applies to no slot at all, the claim is "cannot tell" and says so.
 
@@ -251,6 +255,7 @@ npm run check:review
 npm run check:pick
 npm run check:score
 npm run check:stages
+npm run check:parts
 npm run perf:store
 npm run perf:run
 npm run perf:report      # -- 2400 for 24,000 verdicts
@@ -261,6 +266,7 @@ npm run perf:status
 npm run perf:init
 npm run perf:review
 npm run perf:pick
+npm run perf:parts     # 1,000 cases x 24 parts on 2 variants
 ```
 
 `npm run live:judge` asks the OpenCode judge about 40 planted items at batch sizes 1 and 10. It calls a real model and costs subscription usage, so it is not part of CI.

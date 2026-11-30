@@ -6,6 +6,7 @@ import {
   type Claim,
   CONFIG_FILE,
   type Config,
+  gradingFiles,
   loadConfig,
   onTree,
   STORE_FOLDER,
@@ -53,6 +54,7 @@ import {
 import { Store } from "./store.ts";
 import { LineError, parseToml } from "./toml.ts";
 import {
+  commitTreeHash,
   findRepo,
   GitError,
   type Repo,
@@ -267,7 +269,7 @@ function loadProject(project: string): Project {
     return { config: onTree(config, null), repo, tree: null, untracked };
   }
   try {
-    const tree = workingTreeHash(project, repo, config.inputs);
+    const tree = workingTreeHash(project, repo, config.inputs, gradingFiles(config));
     return { config: onTree(config, tree), repo, tree, untracked: null };
   } catch (error) {
     if (!(error instanceof SubmoduleError)) {
@@ -288,11 +290,11 @@ function discardIfChanged(
   store: Store,
   project: string,
   repo: Repo,
-  inputs: readonly string[],
+  config: Pick<Config, "inputs" | "casesPath">,
   before: Hash,
   trials: readonly TrialRecord[],
 ): string | null {
-  const after = workingTreeHash(project, repo, inputs);
+  const after = workingTreeHash(project, repo, config.inputs, gradingFiles(config));
   if (after === before) {
     return null;
   }
@@ -399,7 +401,7 @@ async function run(flags: ReadonlySet<string>, options: CliOptions): Promise<Cli
           options.stop,
         );
         if (repo !== null && tree !== null && trials.length > 0) {
-          changed = discardIfChanged(store, project, repo, config.inputs, tree, trials);
+          changed = discardIfChanged(store, project, repo, config, tree, trials);
         }
       } finally {
         store.close();
@@ -1059,18 +1061,26 @@ async function compareCommand(
   const lock = takeRunLock(join(project, STORE_DIR));
   try {
     const target = resolveRef(repo, ref);
-    const before = workingTreeHash(project, repo, loaded.inputs);
+    const before = workingTreeHash(project, repo, loaded.inputs, gradingFiles(loaded));
     const working = variantOn(WORKING_TREE, settings, before);
-    const other = variantOn(ref, settings, target.tree);
+    // The ref's tree, without molabel.toml and the cases file, as the working tree's is hashed.
+    const refTree = commitTreeHash(
+      project,
+      repo,
+      target.commit,
+      loaded.inputs,
+      gradingFiles(loaded),
+    );
+    const other = variantOn(ref, settings, refTree);
     const lines = [
-      `Comparing the working tree (tree ${before.slice(0, 12)}) with ${ref} (commit ${target.commit.slice(0, 12)}, tree ${target.tree.slice(0, 12)}).`,
+      `Comparing the working tree (tree ${before.slice(0, 12)}) with ${ref} (commit ${target.commit.slice(0, 12)}, tree ${refTree.slice(0, 12)}).`,
     ];
     if (working.key === other.key) {
       lines.push(`The working tree has the same files as ${ref}, so there is nothing to compare.`);
       const facts = {
         ref,
         commit: target.commit,
-        trees: { working: before, ref: target.tree },
+        trees: { working: before, ref: refTree },
         identical: true,
         ran: { working: 0, ref: 0 },
       };
@@ -1150,11 +1160,11 @@ async function compareCommand(
       const changed =
         workingTrials.length === 0
           ? null
-          : discardIfChanged(store, project, repo, loaded.inputs, before, workingTrials);
+          : discardIfChanged(store, project, repo, loaded, before, workingTrials);
       const facts = {
         ref,
         commit: target.commit,
-        trees: { working: before, ref: target.tree },
+        trees: { working: before, ref: refTree },
         identical: false,
         worktree: {
           folder: worktree.folder,

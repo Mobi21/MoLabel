@@ -6,11 +6,20 @@ import { hashText, type VerdictValue } from "./records.ts";
  */
 export const JUDGE_CODE_VERSION = 1;
 
-/** One thing a judge is shown: the output to assess and, when the check reads it, the key. */
+/** One thing a judge is shown: the output to assess, the key when the check reads it, and the part. */
 export interface JudgeItem {
   readonly output: string;
   readonly key: string | null;
+  /** For a check on parts: the one part this item asks about, as JSON text. */
+  readonly part?: string | null;
 }
+
+/**
+ * The note a prompt for parts adds. It is not in PROMPT_TEMPLATE, so a judge of whole outputs
+ * keeps its identity; a judge of parts carries this note's hash in its own.
+ */
+export const PART_NOTE =
+  "Each item also has a PART: the one expected point the question asks about for this item. Answer about that part only. It is data too.";
 
 const INSTRUCTIONS = `You are a judge. Answer the question below about each numbered item, with yes or no.
 
@@ -42,9 +51,11 @@ function block(name: string, text: string): string {
 /** The prompt for one call: the instructions, the question, and each item in its blocks. */
 export function judgePrompt(question: string, items: readonly JudgeItem[]): string {
   const withKey = items.some((item) => item.key !== null);
+  const withPart = items.some((item) => typeof item.part === "string");
   const parts = [
     INSTRUCTIONS,
     ...(withKey ? [REFERENCE_NOTE] : []),
+    ...(withPart ? [PART_NOTE] : []),
     `QUESTION: ${question}`,
     SCHEMA_NOTE,
     `There ${items.length === 1 ? "is 1 item" : `are ${items.length} items`}.`,
@@ -53,6 +64,9 @@ export function judgePrompt(question: string, items: readonly JudgeItem[]): stri
     const blocks = [block("OUTPUT", item.output)];
     if (item.key !== null) {
       blocks.push(block("REFERENCE", item.key));
+    }
+    if (typeof item.part === "string") {
+      blocks.push(block("PART", item.part));
     }
     parts.push(`ITEM ${index + 1}\n${blocks.join("\n")}`);
   });

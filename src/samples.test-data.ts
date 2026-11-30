@@ -95,6 +95,7 @@ export const SAMPLES: readonly AnyRecord[] = [
     left: h("d"),
     right: h("7"),
     evaluation: h("e"),
+    read: h("a"),
     evidence: {
       expected: 12,
       paired: 12,

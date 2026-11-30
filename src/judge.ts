@@ -3,8 +3,10 @@ import { appliesToAny, type Check, type Config, type JudgeTest } from "./config.
 import { type JudgeItem, judgePrompt, readJudgeReply } from "./judge-prompt.ts";
 import {
   type CalibrationRecord,
+  canonicalJson,
   type Hash,
   hashText,
+  type Json,
   keyOf,
   RECORD_VERSION,
   type TrialRecord,
@@ -131,7 +133,7 @@ export interface KnownItem extends JudgeItem {
 }
 
 /** Reads a known-answer file: one JSON object per line with `output`, `answer` and maybe `key`. */
-export function readKnown(file: string): { items: KnownItem[]; hash: Hash } {
+export function readKnown(file: string, withParts?: boolean): { items: KnownItem[]; hash: Hash } {
   const text = readFileSync(file, "utf8");
   const items: KnownItem[] = [];
   text.split(/\r?\n/).forEach((line, index) => {
@@ -144,14 +146,36 @@ export function readKnown(file: string): { items: KnownItem[]; hash: Hash } {
     } catch {
       throw new Error(`${file} line ${index + 1} is not JSON`);
     }
-    const { output, answer, key } = (item ?? {}) as Record<string, unknown>;
+    const { output, answer, key, part } = (item ?? {}) as Record<string, unknown>;
     if (typeof output !== "string" || (answer !== "yes" && answer !== "no")) {
       throw new Error(`${file} line ${index + 1} needs "output" text and "answer" "yes" or "no"`);
     }
     if (key !== undefined && typeof key !== "string") {
       throw new Error(`${file} line ${index + 1}: "key" must be text`);
     }
-    items.push({ output, answer, key: typeof key === "string" ? key : null });
+    // The items must ask what grading asks: a part each for a check on parts, and none otherwise,
+    // or the check would certify a prompt that grading never sends.
+    if (withParts === true && part === undefined) {
+      throw new Error(
+        `${file} line ${index + 1} has no "part", and its check grades parts: every item needs the part it asks about`,
+      );
+    }
+    if (withParts === false && part !== undefined) {
+      throw new Error(
+        `${file} line ${index + 1} has a "part", and its check grades whole outputs: no item may have one`,
+      );
+    }
+    if (part !== undefined && (typeof part !== "object" || part === null || Array.isArray(part))) {
+      throw new Error(
+        `${file} line ${index + 1}: "part" must be an object, the part the judge is asked about`,
+      );
+    }
+    items.push({
+      output,
+      answer,
+      key: typeof key === "string" ? key : null,
+      ...(part === undefined ? {} : { part: canonicalJson(part as Json) }),
+    });
   });
   return { items, hash: hashText(text) };
 }
@@ -184,7 +208,7 @@ export function judgeStatus(check: JudgeCheck, store: Store | null): JudgeStatus
   }
   let hash: Hash;
   try {
-    hash = readKnown(check.test.known).hash;
+    hash = readKnown(check.test.known, check.parts !== null).hash;
   } catch (error) {
     return { state: "not checked", reason: (error as Error).message };
   }
@@ -230,7 +254,7 @@ export async function calibrate(
   }
   let known: { items: KnownItem[]; hash: Hash };
   try {
-    known = readKnown(check.test.known);
+    known = readKnown(check.test.known, check.parts !== null);
   } catch (error) {
     return { kind: "no items", reason: (error as Error).message };
   }

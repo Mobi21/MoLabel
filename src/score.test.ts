@@ -27,7 +27,7 @@ test("a store and config with no score or na keep their pinned keys and report",
   assert.equal(keys.length, 339);
   assert.equal(
     hashText(keys.join("\n")),
-    "133407858ca4f272ec03951016195f47bf025ddd62974521dabb6ef6beab49af",
+    "09bb6fe2550864a639a46fd921d541066d08790b4ae168c1c48e21c11b7aea8b",
   );
   assert.equal(
     hashText(report),

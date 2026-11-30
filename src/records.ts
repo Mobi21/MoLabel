@@ -137,6 +137,11 @@ export interface VerdictRecord {
    * of the key.
    */
   readonly revision?: number;
+  /**
+   * For a check on parts: the id of the part this verdict answers. Part of the key only when
+   * set, so a verdict on a whole output keeps exactly its key. The part's data is in `context`.
+   */
+  readonly part?: string;
 }
 
 /** A named number for one trial that no grader produced, such as cost or time. */
@@ -223,9 +228,9 @@ export interface RunRecord {
 
 /**
  * One look: the evidence a finished plan gave one comparison, which is a check and an ordered
- * pair of variants. A finished plan's trials and verdicts can no longer change, so it has one
- * look per comparison however many claims read it, and the first report that reaches it
- * stores it. It holds no claim's outcome: each claim decides from `evidence` with its own
+ * pair of variants, from what the report read. Every claim on the comparison reads the same
+ * look, and the first report that reaches it stores it; it is reused only while the report
+ * would read exactly the same again. It holds no claim's outcome: each claim decides from `evidence` with its own
  * `improve_by` and `regress_by`. Later reports count these records to say how many final
  * results a comparison has had.
  */
@@ -254,6 +259,13 @@ export interface DecisionRecord {
    * "better" and against "worse".
    */
   readonly evidence: Evidence;
+  /**
+   * A hash of what the evidence was gathered from: every paired slot's values and the number
+   * of slots expected. A look is reused only when the report would decide from exactly this
+   * again; anything that changes what was read, such as a discarded and rerun trial, an
+   * edited part or a corrected answer, makes a new look.
+   */
+  readonly read: Hash;
 }
 
 /**
@@ -430,7 +442,8 @@ function identityOf(record: AnyRecord): Json {
         context: record.context,
         grader: record.grader,
       };
-      return record.revision === undefined ? item : { ...item, revision: record.revision };
+      const revised = record.revision === undefined ? item : { ...item, revision: record.revision };
+      return record.part === undefined ? revised : { ...revised, part: record.part };
     }
     case "measurement":
       // molabel's own measurements have no stage, and their identity leaves it out.
@@ -447,24 +460,27 @@ function identityOf(record: AnyRecord): Json {
         regressBy: record.regressBy,
         claimsFile: record.claimsFile,
       };
-    case "plan":
-      return {
+    case "plan": {
+      const plan = {
         evaluation: record.evaluation,
         variants: record.variants,
         slots: record.slots,
       };
+      return plan;
+    }
     case "run":
       return { plan: record.plan, evaluation: record.evaluation, claimsFile: record.claimsFile };
     case "decision": {
-      // The evidence is left out: a finished plan gives one look per comparison.
-      const look = {
+      // The evidence is left out: it follows from what was read.
+      return {
         plan: record.plan,
         check: record.check,
         grader: record.grader,
         left: record.left,
         right: record.right,
+        evaluation: record.evaluation,
+        read: record.read,
       };
-      return { ...look, evaluation: record.evaluation };
     }
     case "discard":
       return { trial: record.trial };

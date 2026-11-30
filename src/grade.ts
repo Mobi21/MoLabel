@@ -6,7 +6,9 @@ import {
   type Check,
   type CommandTest,
   type Config,
+  checkApplies,
   OWN_MEASUREMENT,
+  type Part,
   PROJECT_PLACEHOLDER,
 } from "./config.ts";
 import {
@@ -25,6 +27,7 @@ import {
   canonicalJson,
   evaluationHash,
   type Hash,
+  hashJson,
   type Json,
   keyOf,
   type MeasurementRecord,
@@ -46,6 +49,8 @@ export interface Wanted {
   /** The verdict's key: the store holds it when this check has been answered for this trial. */
   readonly key: Hash;
   readonly verdict: Omit<VerdictRecord, "value">;
+  /** For a check on parts: the part this verdict answers. */
+  readonly part: Part | null;
 }
 
 /**
@@ -66,12 +71,82 @@ export function wantedVerdict(check: Check, trial: Stored<"trial">, testCase: Ca
     note: null,
   };
   const key = keyOf({ ...verdict, value: { type: "yes" } });
-  return { check, case: testCase, output, key, verdict };
+  return { check, case: testCase, output, key, verdict, part: null };
+}
+
+/**
+ * Every verdict a check asks for on a trial: one for a check on whole outputs, and one per
+ * part for a check on parts. A part verdict names its part's id, and its context holds the
+ * part's data with the whole-output context, so editing one part asks for that part again and
+ * nothing else. A check that does not apply to the case, such as one whose case has no parts
+ * in its list, asks for none: the report reads it as "does not apply" from the case.
+ */
+export function wantedVerdicts(check: Check, trial: Stored<"trial">, testCase: Case): Wanted[] {
+  const whole = wantedVerdict(check, trial, testCase);
+  if (check.parts === null) {
+    return [whole];
+  }
+  if (!checkApplies(check, testCase)) {
+    return [];
+  }
+  return (testCase.parts.get(check.parts) ?? []).map((part) => {
+    const verdict: Omit<VerdictRecord, "value"> = {
+      ...whole.verdict,
+      context: hashJson({ context: whole.verdict.context, part: part.data }),
+      part: part.id,
+    };
+    return { ...whole, verdict, key: keyOf({ ...verdict, value: { type: "yes" } }), part };
+  });
 }
 
 const unknown = (reason: string): VerdictValue => ({ type: "unknown", reason });
 /** The verdict of a check on a stage its case does not have: no command runs, no judge is asked. */
 const NOT_APPLICABLE: VerdictValue = { type: "na" };
+
+/**
+ * Splits items into batches of at most `size`, keeping together the items of one group, such
+ * as the parts of one slot: a batch holds whole groups, and a group is split only when it
+ * alone has more items than `size`. Items keep their order.
+ */
+export function keepTogether<T>(
+  items: readonly T[],
+  size: number,
+  groupOf: (item: T) => unknown,
+): T[][] {
+  const groups: T[][] = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    if (last !== undefined && groupOf(last[0] as T) === groupOf(item)) {
+      last.push(item);
+    } else {
+      groups.push([item]);
+    }
+  }
+  const batches: T[][] = [];
+  let current: T[] = [];
+  for (const group of groups) {
+    if (current.length > 0 && current.length + group.length > size) {
+      batches.push(current);
+      current = [];
+    }
+    for (let start = 0; start < group.length; start += size) {
+      const piece = group.slice(start, start + size);
+      if (piece.length === size || start + size < group.length) {
+        if (current.length > 0) {
+          batches.push(current);
+          current = [];
+        }
+        batches.push(piece);
+      } else {
+        current.push(...piece);
+      }
+    }
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
 
 /** Which count of grade's summary a verdict adds to. */
 function countOf(value: VerdictValue): "yes" | "no" | "unknown" | "score" | "na" {
@@ -126,6 +201,11 @@ function readAnswer(file: string): VerdictValue {
   } catch {
     return unknown("the check command exited 0 without writing an answer to its answer file");
   }
+  return answerFromText(text);
+}
+
+/** One answer's text, read as `readAnswer` reads an answer file. */
+function answerFromText(text: string): VerdictValue {
   if (text === "yes" || text === "no" || text === "na") {
     return { type: text };
   }
@@ -184,6 +264,125 @@ async function askCommand(
 }
 
 /**
+ * Runs a check command once for every part of one output: the parts go in the file
+ * MOLABEL_PARTS_FILE names, as a JSON list, and the command writes to its answer file a JSON
+ * object from part id to answer, each read as an answer file is read. A part it leaves out, or
+ * answers wrongly, is unknown alone; a crash, a timeout or an answer file that is not such an
+ * object makes every part unknown. Returns null when `stop` ended it.
+ */
+async function askPartsCommand(
+  test: CommandTest,
+  stage: string,
+  content: Buffer,
+  expected: string | null,
+  parts: readonly Part[],
+  project: string,
+  stop: AbortSignal | undefined,
+): Promise<Map<string, VerdictValue> | null> {
+  const folder = mkdtempSync(join(tmpdir(), "molabel-check-"));
+  const every = (value: VerdictValue) => new Map(parts.map((part) => [part.id, value]));
+  try {
+    const output = join(folder, "output");
+    writeFileSync(output, content);
+    const answerFile = join(folder, "answer");
+    const partsFile = join(folder, "parts.json");
+    writeFileSync(partsFile, JSON.stringify(parts.map((part) => part.data)));
+    const extra: Record<string, string> = {
+      MOLABEL_OUTPUT_FILE: output,
+      MOLABEL_ANSWER_FILE: answerFile,
+      MOLABEL_PARTS_FILE: partsFile,
+      MOLABEL_STAGE: stage,
+    };
+    if (expected !== null) {
+      extra.MOLABEL_KEY_FILE = join(folder, "key");
+      writeFileSync(extra.MOLABEL_KEY_FILE, expected);
+    }
+    const argv = test.command.map((part) => part.replaceAll(PROJECT_PLACEHOLDER, project));
+    const timeoutMs = Math.round(test.timeoutS * 1000);
+    const ended = await runCommand(argv, folder, commandEnvironment(extra), timeoutMs, stop);
+    if (ended.cut === "stopped") {
+      return null;
+    }
+    const reason = failureReason(ended, argv[0] as string, timeoutMs);
+    if (reason !== null) {
+      return every(unknown(`the check command ${reason}`));
+    }
+    let answers: unknown;
+    try {
+      answers = JSON.parse(readFileSync(answerFile, "utf8"));
+    } catch {
+      return every(
+        unknown("the check command did not write a JSON object of answers to its answer file"),
+      );
+    }
+    if (typeof answers !== "object" || answers === null || Array.isArray(answers)) {
+      return every(
+        unknown("the check command did not write a JSON object of answers to its answer file"),
+      );
+    }
+    const given = answers as Record<string, unknown>;
+    return new Map(
+      parts.map((part): [string, VerdictValue] => {
+        const said = Object.hasOwn(given, part.id) ? given[part.id] : undefined;
+        if (typeof said === "string") {
+          return [part.id, answerFromText(said.trim())];
+        }
+        if (typeof said === "number") {
+          return [
+            part.id,
+            Number.isFinite(said) && said >= 0 && said <= 1
+              ? { type: "score", score: said }
+              : unknown(
+                  `the check command gave part ${part.id} the number ${said}, outside 0 to 1`,
+                ),
+          ];
+        }
+        return [part.id, unknown(`the check command gave no answer for part ${part.id}`)];
+      }),
+    );
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Answers every part of one output for a command check on parts, in one process. A check that
+ * cannot be made gives every part "unknown" with the reason, never "no".
+ */
+async function answerParts(
+  wanted: readonly Wanted[],
+  store: Store,
+  project: string,
+  stop?: AbortSignal,
+): Promise<Map<string, VerdictValue> | null> {
+  const first = wanted[0] as Wanted;
+  const parts = wanted.map((entry) => entry.part as Part);
+  const every = (value: VerdictValue) => new Map(parts.map((part) => [part.id, value]));
+  const { check } = first;
+  if (first.output === null) {
+    return every(unknown(`the trial wrote no ${check.stage} stage`));
+  }
+  const output = store.get("output", first.output);
+  const content = output === undefined ? undefined : store.readContent(output.record.content);
+  if (content === undefined) {
+    return every(unknown(`the ${check.stage} output is not in the store`));
+  }
+  const expected = check.test.key ? first.case.expected : null;
+  if (check.test.key && expected === null) {
+    return every(unknown(`case ${first.case.record.id} has no key`));
+  }
+  return askPartsCommand(
+    check.test as CommandTest,
+    check.stage,
+    content,
+    expected,
+    parts,
+    project,
+    stop,
+  );
+}
+
+/**
  * Answers one wanted verdict. A check that cannot be made gives "unknown" with the reason,
  * never "no": the stage is missing, the case has no key, the key is not JSON, or the command
  * did not exit 0 with an answer. The key is read before the output, so a bad key is unknown
@@ -197,7 +396,7 @@ export async function answer(
 ): Promise<VerdictValue | null> {
   const { check } = wanted;
   const { test } = check;
-  if (!wanted.case.stages.includes(check.stage)) {
+  if (!checkApplies(check, wanted.case)) {
     return NOT_APPLICABLE;
   }
   if (wanted.output === null) {
@@ -361,7 +560,7 @@ export function usageTotals(records: readonly UsageRecord[]): UsageTotals {
  */
 function judgeItem(wanted: Wanted, store: Store): JudgeItem | VerdictValue {
   const { check } = wanted;
-  if (!wanted.case.stages.includes(check.stage)) {
+  if (!checkApplies(check, wanted.case)) {
     return NOT_APPLICABLE;
   }
   if (wanted.output === null) {
@@ -375,7 +574,11 @@ function judgeItem(wanted: Wanted, store: Store): JudgeItem | VerdictValue {
   if (check.test.key && wanted.case.expected === null) {
     return unknown(`case ${wanted.case.record.id} has no key`);
   }
-  return { output: content.toString("utf8"), key: check.test.key ? wanted.case.expected : null };
+  return {
+    output: content.toString("utf8"),
+    key: check.test.key ? wanted.case.expected : null,
+    ...(wanted.part === null ? {} : { part: canonicalJson(wanted.part.data) }),
+  };
 }
 
 /**
@@ -460,7 +663,12 @@ export async function grade(
     measurements: 0,
   };
   const problems: string[] = [];
-  const work: { wanted: Wanted[]; measurements: MeasurementRecord[] }[] = [];
+  const work: {
+    wanted: Wanted[];
+    /** A command check's missing parts of one output, answered by one process. */
+    partRuns: Wanted[][];
+    measurements: MeasurementRecord[];
+  }[] = [];
   // Trials with the same output and key want the same verdict. It is answered once, and
   // this counts the checks on trials it answers.
   const queued = new Map<Hash, number>();
@@ -472,29 +680,37 @@ export async function grade(
     discardedTrials(store),
   )) {
     const wanted: Wanted[] = [];
+    const partRuns: Wanted[][] = [];
     for (const check of config.checks) {
       // A person answers a person check in molabel review; grade never does.
       if (refused.has(check.name) || check.test.type === "person") {
         continue;
       }
-      const verdict = wantedVerdict(check, trial, testCase);
-      if (store.has("verdict", verdict.key)) {
-        counts.alreadyStored += 1;
-      } else {
-        const sharing = queued.get(verdict.key);
-        queued.set(verdict.key, (sharing ?? 0) + 1);
-        if (sharing === undefined && isJudge(check)) {
-          const item = judgeItem(verdict, store);
-          if ("type" in item) {
-            immediate.push({ ...verdict.verdict, value: item });
-          } else {
-            const entry = judged.get(check.name) ?? { check, items: [] };
-            judged.set(check.name, entry);
-            entry.items.push({ wanted: verdict, item });
+      const missingParts: Wanted[] = [];
+      for (const verdict of wantedVerdicts(check, trial, testCase)) {
+        if (store.has("verdict", verdict.key)) {
+          counts.alreadyStored += 1;
+        } else {
+          const sharing = queued.get(verdict.key);
+          queued.set(verdict.key, (sharing ?? 0) + 1);
+          if (sharing === undefined && isJudge(check)) {
+            const item = judgeItem(verdict, store);
+            if ("type" in item) {
+              immediate.push({ ...verdict.verdict, value: item });
+            } else {
+              const entry = judged.get(check.name) ?? { check, items: [] };
+              judged.set(check.name, entry);
+              entry.items.push({ wanted: verdict, item });
+            }
+          } else if (sharing === undefined && verdict.part !== null) {
+            missingParts.push(verdict);
+          } else if (sharing === undefined) {
+            wanted.push(verdict);
           }
-        } else if (sharing === undefined) {
-          wanted.push(verdict);
         }
+      }
+      if (missingParts.length > 0) {
+        partRuns.push(missingParts);
       }
     }
     let measurements: MeasurementRecord[] = [];
@@ -506,8 +722,8 @@ export async function grade(
         measurements = read.filter((record) => !store.has("measurement", keyOf(record)));
       }
     }
-    if (wanted.length > 0 || measurements.length > 0) {
-      work.push({ wanted, measurements });
+    if (wanted.length > 0 || partRuns.length > 0 || measurements.length > 0) {
+      work.push({ wanted, partRuns, measurements });
     }
   }
 
@@ -524,6 +740,20 @@ export async function grade(
           return;
         }
         verdicts.push({ ...wanted.verdict, value });
+      }
+      for (const run of item.partRuns) {
+        if (stop?.aborted || broken) {
+          return;
+        }
+        const values = await answerParts(run, store, project, stop);
+        if (values === null) {
+          return;
+        }
+        for (const wanted of run) {
+          const value =
+            values.get((wanted.part as Part).id) ?? unknown("the check command gave no answer");
+          verdicts.push({ ...wanted.verdict, value });
+        }
       }
       store.commit({ records: [...verdicts, ...item.measurements] });
       for (const verdict of verdicts) {
@@ -565,8 +795,12 @@ export async function grade(
   // stops new batches; what was answered is stored, and the limited batch is left ungraded.
   const batches: { check: JudgeCheck; items: { wanted: Wanted; item: JudgeItem }[] }[] = [];
   for (const { check, items } of judged.values()) {
-    for (let start = 0; start < items.length; start += check.test.batch) {
-      batches.push({ check, items: items.slice(start, start + check.test.batch) });
+    for (const batch of keepTogether(
+      items,
+      check.test.batch,
+      (entry) => `${entry.wanted.case.key} ${entry.wanted.output}`,
+    )) {
+      batches.push({ check, items: batch });
     }
   }
   const spent: UsageRecord[] = [];
