@@ -1,6 +1,6 @@
 {
   "name": "molabel",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "description": "Tells you whether a change to your agent system made it better.",
   "license": "Apache-2.0",
   "type": "module",
@@ -12,10 +12,12 @@
     "molabel": "dist/bin.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "skill"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "test": "node --test \"src/**/*.test.ts\"",

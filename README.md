@@ -6,14 +6,16 @@ It runs your project's cases on two or more variants, grades each output with co
 
 ## Install
 
-MoLabel is not on npm yet. It needs Node 24 or later. From a checkout of this repository:
+MoLabel needs Node 24 or later. It is not on npm; each release attaches a built package to its GitHub release:
 
 ```
-npm ci
-npm run build
-npm install --global .
+npm install --global https://github.com/Mobi21/MoLabel/releases/download/v0.2.0/molabel-0.2.0.tgz
 molabel --version
 ```
+
+To work on MoLabel itself, install from a checkout with `npm ci`, `npm run build`, then `npm install --global .`. A release package is made with `npm pack`, which builds first.
+
+The agent skill ships with the package as `skill/SKILL.md`, under `molabel/` in the folder `npm root --global` prints. Give an agent that file to have it set up and run MoLabel in a project.
 
 ## Quickstart
 
